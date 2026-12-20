@@ -1,0 +1,154 @@
+import SwiftUI
+
+struct GmailSettingsSection: View {
+    let service: GmailNewsletterService
+    let label: String
+    let onSetLabel: (String) throws -> Void
+    let onConnected: () async -> Void
+    @AppStorage("saveNewsletterImages") private var saveImages = true
+    @State private var draftLabel: String
+    @State private var settingsError: String?
+    @State private var confirmsConnect = false
+    @State private var confirmsDisconnect = false
+    @State private var presentation = GmailPresentationContext()
+
+    init(
+        service: GmailNewsletterService,
+        label: String,
+        onSetLabel: @escaping (String) throws -> Void,
+        onConnected: @escaping () async -> Void
+    ) {
+        self.service = service
+        self.label = label
+        self.onSetLabel = onSetLabel
+        self.onConnected = onConnected
+        _draftLabel = State(initialValue: label)
+    }
+
+    var body: some View {
+        Section {
+            if service.isConfigured {
+                connectionControls
+                if service.hasStoredSession {
+                    Button("Sync Gmail now", systemImage: "arrow.clockwise") {
+                        Task { await onConnected() }
+                    }
+                    .disabled(service.isRefreshing || service.isAuthorizing || cleanedLabel != label)
+                    .accessibilityIdentifier("gmail-sync-now")
+                }
+            } else {
+                Text("Gmail setup is required. Configure the Google iOS OAuth client for Pelican Reader, then install the configured build.")
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("gmail-setup-required")
+            }
+
+            TextField("Gmail label", text: $draftLabel)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .onSubmit(saveLabel)
+                .accessibilityIdentifier("gmail-label")
+
+            if cleanedLabel != label {
+                Button("Save label", action: saveLabel)
+                    .disabled(cleanedLabel.isEmpty)
+                    .accessibilityIdentifier("gmail-save-label")
+            }
+
+            if service.isConfigured {
+                Toggle("Save newsletter images offline", isOn: $saveImages)
+            }
+
+            if service.isAuthorizing {
+                ProgressView("Updating Gmail connection")
+            } else if service.isRefreshing {
+                ProgressView("Checking Gmail")
+            } else if let status = settingsError ?? service.statusMessage {
+                Text(status)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Gmail newsletters")
+        } footer: {
+            if service.isConfigured {
+                Text("Pelican Reader saves messages with this Gmail label from the last seven days. Newsletters already saved stay in your library. Saving external images contacts their hosts during downloads and can signal an email open. Known tracking pixels are blocked. Turning this off keeps existing pictures.")
+            }
+        }
+        .onChange(of: label) { _, value in draftLabel = value }
+        .alert("Connect Gmail?", isPresented: $confirmsConnect) {
+            Button("Continue with Google", action: connect)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Google grants Gmail read access. Pelican Reader uses it to find this label, download matching newsletters, and restore your saved copies. To save pictures offline, Pelican contacts image hosts, which may reveal that a message was downloaded. Newsletter titles and senders, recovery IDs, and reading status may be included in iPhone backups and in library backups you export through Files.")
+        }
+        .confirmationDialog("Disconnect Gmail?", isPresented: $confirmsDisconnect, titleVisibility: .visible) {
+            Button("Disconnect Gmail", role: .destructive) { Task { await service.disconnect() } }
+        } message: {
+            Text("Saved newsletters stay in your library.")
+        }
+    }
+
+    @ViewBuilder
+    private var connectionControls: some View {
+        if service.hasStoredSession {
+            LabeledContent("Google account", value: service.account?.email ?? "Connected")
+            Button("Disconnect Gmail", systemImage: "person.crop.circle.badge.minus", role: .destructive) {
+                confirmsDisconnect = true
+            }
+            .disabled(service.isAuthorizing)
+            .accessibilityIdentifier("gmail-disconnect")
+        } else {
+            Button("Connect Gmail", systemImage: "envelope") {
+                confirmsConnect = true
+            }
+            .disabled(service.isAuthorizing || cleanedLabel != label)
+            .accessibilityIdentifier("gmail-connect")
+            .background(GmailPresentationAnchor(context: presentation))
+        }
+    }
+
+    private func connect() {
+        settingsError = nil
+        guard let controller = presentation.controller, controller.viewIfLoaded?.window != nil else {
+            settingsError = GmailAuthorizationError.unavailable.localizedDescription
+            return
+        }
+        Task {
+            if await service.connect(presenting: controller) { await onConnected() }
+        }
+    }
+
+    private var cleanedLabel: String {
+        draftLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func saveLabel() {
+        guard !cleanedLabel.isEmpty, cleanedLabel != label else { return }
+        do {
+            try onSetLabel(cleanedLabel)
+            settingsError = nil
+            service.cancelRefresh()
+            if service.hasStoredSession { Task { await onConnected() } }
+        } catch {
+            settingsError = error.localizedDescription
+        }
+    }
+}
+
+private final class GmailPresentationContext {
+    weak var controller: UIViewController?
+}
+
+private struct GmailPresentationAnchor: UIViewControllerRepresentable {
+    let context: GmailPresentationContext
+
+    func makeUIViewController(context _: Context) -> UIViewController {
+        let controller = UIViewController()
+        controller.view.isUserInteractionEnabled = false
+        context.controller = controller
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIViewController, context: Context) {}
+}

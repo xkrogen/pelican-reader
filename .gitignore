@@ -1,0 +1,44 @@
+# macOS
+.DS_Store
+
+# Xcode user state and build products
+xcuserdata/
+DerivedData/
+build/
+
+# Local signing and OAuth configuration
+Local.xcconfig
+*.mobileprovision
+
+# Private credentials, local test data and signing results
+.env
+.env.*
+*.p8
+*.p12
+*.pem
+*.key
+*.cer
+*.xcarchive/
+*.xcresult/
+*.xctestrun
+*.ipa
+*.app/
+*.snapshot
+*.webarchive
+*.eml
+*.mbox
+Library.json
+GoogleService-Info.plist
+client_secret*.json
+credentials.json
+*.log
+__pycache__/
+*.py[cod]
+
+# Local research, session notes and private test corpora
+.private/
+journal/
+docs/briefs/
+docs/phone-backlog.md
+docs/prototype-*.md
+docs/requirements.md

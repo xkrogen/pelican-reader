@@ -1,0 +1,5 @@
+PELICAN_GMAIL_CLIENT_ID_STEM =
+#include? "Local.xcconfig"
+
+PELICAN_GMAIL_CLIENT_ID = $(PELICAN_GMAIL_CLIENT_ID_STEM).apps.googleusercontent.com
+PELICAN_GMAIL_REDIRECT_SCHEME = com.googleusercontent.apps.$(PELICAN_GMAIL_CLIENT_ID_STEM)

@@ -1,0 +1,322 @@
+import XCTest
+
+final class PelicanReaderUITests: XCTestCase {
+    func testArchiveAndReadGesturesSurviveRelaunch() throws {
+        let app = isolatedApp()
+        app.launchArguments.append("-enable-test-fixtures")
+        app.launch()
+        importNewsletter(in: app)
+
+        let article = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Pelican Post")).firstMatch
+        XCTAssertTrue(article.waitForExistence(timeout: 5))
+        XCTAssertTrue(article.label.contains("Unread"))
+        revealTrailingAction(on: article)
+        let markRead = app.buttons["Read"]
+        XCTAssertTrue(markRead.waitForExistence(timeout: 3))
+        markRead.tap()
+        XCTAssertFalse(article.label.contains("Unread"))
+        revealTrailingAction(on: article)
+        XCTAssertTrue(app.buttons["Unread"].waitForExistence(timeout: 3))
+        app.buttons["Unread"].tap()
+
+        revealLeadingAction(on: article)
+        let archive = app.buttons.matching(identifier: "Archive").allElementsBoundByIndex
+            .first { !$0.frame.intersects(app.tabBars.firstMatch.frame) }
+        XCTAssertNotNil(archive)
+        archive?.tap()
+        app.tabBars.buttons["Archive"].tap()
+        XCTAssertTrue(article.waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        app.tabBars.buttons["Archive"].tap()
+        XCTAssertTrue(article.waitForExistence(timeout: 5))
+        revealLeadingAction(on: article)
+        let unarchive = app.buttons["Unarchive"]
+        XCTAssertTrue(unarchive.waitForExistence(timeout: 3))
+        unarchive.tap()
+        app.tabBars.buttons["Inbox"].tap()
+        XCTAssertTrue(article.waitForExistence(timeout: 5))
+    }
+
+    func testSplitInboxMoveAndFilter() throws {
+        let app = isolatedApp()
+        app.launchArguments.append("-enable-test-fixtures")
+        app.launch()
+        importNewsletter(in: app)
+        app.tabBars.buttons["Settings"].tap()
+        let split = app.switches["split-inbox"]
+        for _ in 0..<4 where !split.isHittable { app.swipeDown() }
+        XCTAssertTrue(split.waitForExistence(timeout: 5))
+        split.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertTrue(app.tabBars.buttons["Saved"].waitForExistence(timeout: 4))
+        app.tabBars.buttons["Inbox"].tap()
+        let article = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Pelican Post")).firstMatch
+        XCTAssertTrue(article.waitForExistence(timeout: 5))
+        app.buttons["Select"].tap()
+        article.tap()
+        app.buttons["Actions"].tap()
+        app.buttons["Move to Saved"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertFalse(article.waitForExistence(timeout: 2))
+        app.tabBars.buttons["Saved"].tap()
+        XCTAssertTrue(article.waitForExistence(timeout: 5))
+        app.buttons["Filter articles"].tap()
+        app.buttons["Read (0)"].tap()
+        XCTAssertFalse(article.waitForExistence(timeout: 2))
+    }
+
+    func testBulkReadAndFilterReset() throws {
+        let app = isolatedApp()
+        app.launchArguments.append("-enable-test-fixtures")
+        app.launch()
+        setSimulatedOffline(true, in: app)
+        app.tabBars.buttons["Inbox"].tap()
+        for url in ["https://first.example.org/story", "https://second.example.org/story"] {
+            app.buttons["Add link"].tap()
+            let field = app.textFields["URL"]
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.tap()
+            field.typeText(url)
+            app.buttons["Save link"].tap()
+        }
+        let first = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "first.example.org")).firstMatch
+        let second = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "second.example.org")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        app.buttons["Select"].tap()
+        first.tap()
+        second.tap()
+        XCTAssertTrue(app.staticTexts["2 selected"].exists)
+        app.buttons["Actions"].tap()
+        app.buttons["Mark read"].tap()
+        XCTAssertFalse(first.label.contains("Unread"))
+        XCTAssertFalse(second.label.contains("Unread"))
+        app.buttons["Done"].tap()
+        app.buttons["Filter articles"].tap()
+        app.buttons["Unread (0)"].tap()
+        XCTAssertFalse(first.exists)
+        XCTAssertFalse(second.exists)
+        app.buttons["Clear filters"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(second.exists)
+        app.buttons["Select"].tap()
+        app.buttons["Select all"].tap()
+        app.buttons["Archive selected"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertFalse(first.exists)
+        XCTAssertFalse(second.exists)
+        app.tabBars.buttons["Archive"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(second.exists)
+    }
+
+    func testAddLinkWithTypedURL() throws {
+        let app = isolatedApp()
+        app.launch()
+        app.buttons["Add link"].tap()
+        let field = app.textFields["URL"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("invalid")
+        app.buttons["Save link"].tap()
+        XCTAssertTrue(app.staticTexts["link-error"].waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "invalid")
+        field.press(forDuration: 1)
+        if app.menuItems["Select All"].waitForExistence(timeout: 2) {
+            app.menuItems["Select All"].tap()
+            field.typeText("https://example.com/typed-link")
+        } else {
+            field.tap()
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7) + "https://example.com/typed-link")
+        }
+        app.buttons["Save link"].tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "example.com")).firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testCopyURLAndPasteRestoresDeletedArticle() throws {
+        let app = isolatedApp()
+        app.launch()
+        app.buttons["Add link"].tap()
+        let field = app.textFields["URL"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("https://example.com/copied-link")
+        app.buttons["Save link"].tap()
+
+        let article = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "example.com")).firstMatch
+        XCTAssertTrue(article.waitForExistence(timeout: 5))
+        article.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Copy URL"].waitForExistence(timeout: 5))
+        app.buttons["Copy URL"].tap()
+        article.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 5))
+        app.buttons["Delete"].tap()
+        XCTAssertFalse(article.waitForExistence(timeout: 2))
+
+        app.buttons["Add link"].tap()
+        let paste = app.buttons["Paste"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        let restored = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "example.com")).firstMatch
+        XCTAssertTrue(restored.waitForExistence(timeout: 10))
+    }
+
+    func testPublisherLoginCanBeRememberedReopenedAndRemoved() throws {
+        let app = isolatedApp()
+        app.launch()
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["Add Login"].tap()
+        let address = app.textFields["publisher-login-address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        address.tap()
+        address.typeText("https://example.com")
+        app.buttons["publisher-login-go"].tap()
+        XCTAssertTrue(app.staticTexts["Saving login for example.com"].waitForExistence(timeout: 5))
+        app.buttons["Finish"].tap()
+        let login = app.buttons["example.com"]
+        XCTAssertTrue(login.waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        app.tabBars.buttons["Settings"].tap()
+        XCTAssertTrue(login.waitForExistence(timeout: 5))
+        login.tap()
+        XCTAssertTrue(app.navigationBars["Browser"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        revealTrailingAction(on: login)
+        let remove = app.buttons["Remove"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 3))
+        remove.tap()
+        XCTAssertFalse(login.exists)
+        app.terminate()
+        app.launch()
+        app.tabBars.buttons["Settings"].tap()
+        XCTAssertFalse(login.exists)
+    }
+
+    func testOrdinarySettingsHidesTestFixtures() throws {
+        let app = isolatedApp()
+        app.launch()
+        app.tabBars.buttons["Settings"].tap()
+        XCTAssertTrue(app.buttons["Add Login"].waitForExistence(timeout: 5))
+        app.swipeUp()
+        app.swipeUp()
+        XCTAssertFalse(app.staticTexts["Test fixtures"].exists)
+        XCTAssertFalse(app.buttons["Import sample newsletter"].exists)
+        XCTAssertFalse(app.buttons["Add fixture article"].exists)
+        XCTAssertFalse(app.buttons["simulate-connection"].exists)
+    }
+
+    func testSavedLinkWaitsOfflineAndFetchesAfterReconnect() throws {
+        let app = isolatedApp()
+        app.launchArguments.append("-enable-test-fixtures")
+        app.launch()
+        importNewsletter(in: app)
+
+        setSimulatedOffline(true, in: app)
+        app.tabBars.buttons["Inbox"].tap()
+
+        let newsletter = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Pelican Post")).firstMatch
+        XCTAssertTrue(newsletter.waitForExistence(timeout: 5))
+        newsletter.tap()
+        let articleLink = app.webViews.links["article link"]
+        XCTAssertTrue(articleLink.waitForExistence(timeout: 10))
+        articleLink.tap()
+        XCTAssertTrue(app.buttons["Save"].waitForExistence(timeout: 5))
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.staticTexts["Link saved"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+
+        let waiting = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Waiting for a connection")).firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 5))
+        XCTAssertTrue(waiting.label.contains("127.0.0.1"))
+
+        setSimulatedOffline(false, in: app)
+        app.tabBars.buttons["Inbox"].tap()
+        let title = "The Last Light at Harbor Point"
+        let fetched = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
+                                                       title, "Available offline")).firstMatch
+        XCTAssertTrue(fetched.waitForExistence(timeout: 20))
+        XCTAssertFalse(waiting.exists)
+    }
+
+    func testNewsletterImportAndSavedLinkSurviveRelaunch() throws {
+        let app = XCUIApplication()
+        let arguments = ["-library-test-id", UUID().uuidString, "-enable-test-fixtures"]
+        app.launchArguments = arguments
+        app.launch()
+
+        XCTAssertTrue(app.staticTexts["Room for a good read"].waitForExistence(timeout: 10))
+        app.tabBars.buttons["Settings"].tap()
+        let importButton = app.buttons["Import sample newsletter"]
+        if !importButton.isHittable { app.swipeUp() }
+        XCTAssertTrue(importButton.waitForExistence(timeout: 5))
+        importButton.tap()
+
+        let newsletter = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Pelican Post")).firstMatch
+        XCTAssertTrue(newsletter.waitForExistence(timeout: 5))
+        newsletter.tap()
+        let webView = app.webViews.firstMatch
+        XCTAssertTrue(webView.waitForExistence(timeout: 5))
+        let articleLink = webView.links["article link"]
+        XCTAssertTrue(articleLink.waitForExistence(timeout: 10))
+        XCTAssertTrue(articleLink.isHittable)
+        XCTAssertTrue(webView.staticTexts["The Pelican Post"].exists)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Imported newsletter"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+
+        articleLink.tap()
+        let save = app.buttons["Save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Open"].exists)
+        XCTAssertTrue(app.buttons["Share"].exists)
+        save.tap()
+        XCTAssertTrue(app.staticTexts["Link saved"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        let savedLink = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "127.0.0.1")).firstMatch
+        XCTAssertTrue(savedLink.waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launchArguments = arguments
+        app.launch()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Pelican Post")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(savedLink.waitForExistence(timeout: 5))
+    }
+
+    private func isolatedApp() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-library-test-id", UUID().uuidString]
+        return app
+    }
+
+    private func importNewsletter(in app: XCUIApplication) {
+        app.tabBars.buttons["Settings"].tap()
+        let importButton = app.buttons["Import sample newsletter"]
+        if !importButton.isHittable { app.swipeUp() }
+        XCTAssertTrue(importButton.waitForExistence(timeout: 5))
+        importButton.tap()
+    }
+
+    private func setSimulatedOffline(_ offline: Bool, in app: XCUIApplication) {
+        app.tabBars.buttons["Settings"].tap()
+        let control = app.buttons["simulate-connection"]
+        if !control.isHittable { app.swipeUp() }
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        XCTAssertEqual(control.label, offline ? "Simulate offline" : "Simulate reconnect")
+        control.tap()
+        XCTAssertEqual(control.label, offline ? "Simulate reconnect" : "Simulate offline")
+    }
+
+    private func revealTrailingAction(on element: XCUIElement) {
+        element.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: element.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)))
+    }
+
+    private func revealLeadingAction(on element: XCUIElement) {
+        element.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: element.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)))
+    }
+}

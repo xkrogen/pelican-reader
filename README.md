@@ -1,0 +1,58 @@
+<p align="center">
+  <img src="PelicanReader/Assets.xcassets/AppIcon.appiconset/PelicanReaderAppIcon.png" width="112" alt="Pelican Reader app icon">
+</p>
+
+<h1 align="center">Pelican Reader</h1>
+
+<p align="center">
+  Save articles and newsletters on your iPhone. Read them on the train, on a flight, or anywhere the signal drops.
+</p>
+
+<p align="center">
+  <a href="https://github.com/xkrogen/pelican-reader/actions/workflows/ci.yml"><img src="https://github.com/xkrogen/pelican-reader/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI status"></a>
+  <img src="https://img.shields.io/badge/iOS-18%2B-176a66" alt="iOS 18 or later">
+  <img src="https://img.shields.io/badge/Swift-SwiftUI%20%2B%20WebKit-e75c32" alt="Swift, SwiftUI and WebKit">
+</p>
+
+<p align="center">
+  <img src="docs/images/library.png" width="32%" alt="Library with publisher initials, unread indicators and reading times">
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/images/reader.png" width="32%" alt="Saved article with floating close, mark unread and archive controls">
+</p>
+
+Pelican keeps a reading list and a cache of downloaded pages on your device. It preserves the publisher’s layout, including images and, on supported pages, interactive graphics and video. There’s no Pelican account or hosted backend.
+
+## From a link to an offline copy
+
+1. Share a page to **Pelican Reader** from Safari, or tap **+** and paste a URL. You can queue links while offline.
+2. Open Pelican while connected. Once the download finishes, look for **Available offline** before you disconnect.
+3. Read the saved page. Tap a link to see its title and address, then **Save**, **Open** or **Share** it. Scroll back up to reveal the reader controls.
+
+Filter the library by age, read status and source. Source counts update as you narrow the list. Keep newsletters and links together or split them into **Inbox** and **Saved**.
+
+## Run it locally
+
+You’ll need a Mac with Xcode 26 or later and an iPhone simulator. The deployment target is iOS 18. The simulator build works without Google credentials or a development team.
+
+```sh
+git clone https://github.com/xkrogen/pelican-reader.git
+cd pelican-reader
+open PelicanReader.xcodeproj
+```
+
+Choose the **PelicanReader** scheme, select an iPhone simulator and press **⌘R**. For a sample newsletter, add `-enable-test-fixtures` to the Debug scheme’s launch arguments and open **Settings → Test fixtures**.
+
+[Device signing and Gmail setup](docs/setup.md) · [Testing](CONTRIBUTING.md) · [Architecture](docs/architecture.md)
+
+## Sign-ins and privacy
+
+- **Publishers** — Use **Settings → Add Login** to sign in directly on a site you subscribe to. The live browser and capture worker share that session. Saved pages open in an isolated reader. An expired session may require a fresh login.
+- **Newsletters** — Optional Gmail integration uses your own iOS OAuth client. It requests read-only Gmail access and imports the last seven days from a label you choose. You can disable external newsletter images.
+- **Network activity** — Capturing content contacts its hosts. A remote image URL may identify its recipient. Tapping a link while online can contact the destination for its title before you choose an action.
+- **Storage** — The default cache limit is 1 GB. Export a library backup from Settings to keep links, titles, read state and newsletter identifiers. Backups exclude downloaded content and login sessions. Keep exports private.
+
+## What to expect
+
+Pelican is a build-from-source project. Some sites block capture, require an active subscription or rely on a live service. Pelican can fall back to a static copy, and evicted pages can only be fetched again while the original is available. There’s no cross-device sync.
+
+Found a page that breaks? [Report a reproducible issue](https://github.com/xkrogen/pelican-reader/issues/new) using a public example. See [security reporting](SECURITY.md) for private disclosures.

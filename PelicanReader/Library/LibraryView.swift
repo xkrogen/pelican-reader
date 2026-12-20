@@ -1,0 +1,807 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+struct LibraryView: View {
+    @State private var store: LibraryStore?
+    @State private var loadError: String?
+
+    var body: some View {
+        Group {
+            if let store {
+                LibraryTabs(store: store)
+            } else if let loadError {
+                ContentUnavailableView("Library unavailable", systemImage: "exclamationmark.triangle",
+                                       description: Text(loadError))
+            } else {
+                ProgressView("Opening library")
+            }
+        }
+        .task {
+            do { store = try LibraryStore.openDefault() }
+            catch { loadError = error.localizedDescription }
+        }
+    }
+}
+
+private struct LibraryTabs: View {
+    private enum Tab { case inbox, saved, archive, settings }
+    @State private var filters = LibraryFilters()
+    @State private var selecting = false
+    @State private var selected: Set<UUID> = []
+    @State private var confirmingBulkDelete = false
+
+    let store: LibraryStore
+
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var tab = Tab.inbox
+    @State private var queue = CaptureQueue(networkAvailable: false)
+    @State private var gmail: GmailNewsletterService = {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-enable-test-fixtures"),
+           ProcessInfo.processInfo.arguments.contains("-gmail-test-account") {
+            return GmailTestAccount.service()
+        }
+        #endif
+        return GmailNewsletterService()
+    }()
+    @State private var networkPathAvailable = false
+    #if DEBUG
+    @State private var simulateOffline = false
+    #endif
+    @State private var newsletterRequests: Set<UUID> = []
+    @State private var newsletterTasks: [UUID: Task<Void, Never>] = [:]
+    @State private var newsletterFailures: [UUID: String] = [:]
+    @State private var clearedNewsletters: Set<UUID> = []
+    @State private var newsletterRefresh: Task<Void, Never>?
+    @State private var reader: OpenArticle?
+    @State private var browser: BrowserRequest?
+    @State private var addingPublisher = false
+    @State private var addingLink = false
+    @State private var linkText = ""
+    @State private var linkError: String?
+    @State private var feedback: String?
+    @State private var backup: LibraryBackup?
+    @State private var exporting = false
+    @State private var importing = false
+
+    private var hasConnection: Bool {
+        #if DEBUG
+        if simulateOffline { return false }
+        #endif
+        return networkPathAvailable
+    }
+
+    var body: some View {
+        TabView(selection: $tab) {
+            NavigationStack { list(archived: false, saved: store.splitInbox ? false : nil) }
+                .tabItem { Label("Inbox", systemImage: "tray") }
+                .tag(Tab.inbox)
+            if store.splitInbox {
+                NavigationStack { list(archived: false, saved: true) }
+                    .tabItem { Label("Saved", systemImage: "bookmark") }
+                    .tag(Tab.saved)
+            }
+            NavigationStack { list(archived: true, saved: nil) }
+                .tabItem { Label("Archive", systemImage: "archivebox") }
+                .tag(Tab.archive)
+            NavigationStack { settings }
+                .tabItem { Label("Settings", systemImage: "gearshape") }
+                .tag(Tab.settings)
+        }
+        .onChange(of: tab) { _, _ in
+            selecting = false
+            selected.removeAll()
+            filters = LibraryFilters()
+        }
+        .task {
+            refreshLocal()
+            for await connected in ConnectionUpdates.stream() {
+                networkPathAvailable = connected
+            }
+        }
+        .onChange(of: hasConnection) { _, connected in
+            queue.setNetworkAvailable(connected && scenePhase != .background, in: store)
+            if connected && scenePhase == .active {
+                refreshLocal()
+                resumeNewsletterCopies()
+                scheduleNewsletterRefresh()
+            } else if !connected {
+                cancelNewsletterWork()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                queue.setNetworkAvailable(hasConnection, in: store)
+                refreshLocal()
+                resumeNewsletterCopies()
+                scheduleNewsletterRefresh()
+            } else if phase == .background {
+                queue.setNetworkAvailable(false, in: store)
+                cancelNewsletterWork()
+            }
+        }
+        .sheet(item: $reader) { article in
+            ArticleSheet(article: article, publishers: store.publisherLogins, isOnline: hasConnection, savedTitle: { url in
+                store.articles.first { $0.newsletterID == nil && ($0.requestedURL == url || $0.sourceURL == url) && $0.title != url.host() && $0.title != url.absoluteString }?.title
+            }, onReady: {
+                perform { try store.markOpened(article.id) }
+            }, onSaveLink: { url in
+                try saveLink(url)
+            }, onCorruptCopy: {
+                perform { try store.clearSnapshot(article.id) }
+            }, onFetchCopy: {
+                if let current = store.articles.first(where: { $0.id == article.id }) {
+                    fetchCopy(current)
+                }
+            }, onArchive: {
+                if let current = store.articles.first(where: { $0.id == article.id }) { toggleArchive(current) }
+            }, onMarkUnread: {
+                if let current = store.articles.first(where: { $0.id == article.id }), current.isRead { perform { try store.toggleRead(current.id) } }
+            })
+        }
+        .sheet(isPresented: $addingLink) {
+            NavigationStack {
+                VStack(spacing: 20) {
+                    Text("Paste or type a link to save it for later.")
+                    TextField("URL", text: $linkText)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        .autocorrectionDisabled()
+                        .textFieldStyle(.roundedBorder)
+                    Button("Save link") {
+                        submitLink(linkText)
+                    }
+                    .disabled(linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if let linkError {
+                        Text(linkError).foregroundStyle(.red).accessibilityIdentifier("link-error")
+                    }
+                    Button("Paste", systemImage: "doc.on.clipboard") {
+                        guard let text = UIPasteboard.general.string ?? UIPasteboard.general.url?.absoluteString else {
+                            linkError = "Could not read a link from the clipboard."
+                            return
+                        }
+                        linkText = text
+                        submitLink(text)
+                    }
+                }
+                .padding()
+                .navigationTitle("Add link")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { addingLink = false } }
+            }
+            .presentationDetents([.large])
+        }
+        .sheet(item: $browser) { request in
+            BrowserSheet(initialURL: request.url) { snapshot, initialPageURL in
+                // Only the original location or its initial redirect belongs to the saved entry.
+                let isOriginal = snapshot.originalURL == request.url || snapshot.originalURL == initialPageURL
+                try saveSnapshot(snapshot, for: isOriginal ? request.articleID : nil)
+            }
+        }
+        .alert("Pelican Reader", isPresented: Binding(
+            get: { feedback != nil },
+            set: { if !$0 { feedback = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(feedback ?? "")
+        }
+        .fileExporter(isPresented: $exporting, document: backup, contentType: .json,
+                      defaultFilename: "Pelican Reader Library") { result in
+            if case let .failure(error) = result { feedback = error.localizedDescription }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+            perform {
+                let url = try result.get()
+                let opened = url.startAccessingSecurityScopedResource()
+                defer { if opened { url.stopAccessingSecurityScopedResource() } }
+                try store.restoreBackup(Data(contentsOf: url))
+                tab = .inbox
+                refreshLocal()
+                scheduleNewsletterRefresh()
+            }
+        }
+    }
+
+    private func list(archived: Bool, saved: Bool?) -> some View {
+        let sectionEntries = store.articles.filter {
+            $0.isArchived == archived && (saved == nil || $0.isSaved == saved)
+        }
+        let now = Date()
+        let items = sectionEntries.map(\.filterItem)
+        let availableSources = filters.sourceCounts(items, now: now)
+        let entries = sectionEntries.filter { filters.matches($0.filterItem, now: now) }
+            .sorted { $0.displayDate > $1.displayDate }
+        return List {
+            if filters.read != .all || filters.age != .all || !filters.sources.isEmpty {
+                HStack {
+                    let summary = (filters.read == .all ? [] : [filters.read.rawValue]) + (filters.age == .all ? [] : [filters.age.rawValue]) + filters.sources.sorted()
+                    Text(summary.joined(separator: " · ")).font(.subheadline.weight(.medium)).lineLimit(2)
+                    Spacer()
+                    Button("Clear filters") { filters = LibraryFilters() }
+                        .fixedSize().buttonStyle(.borderless).disabled(selecting)
+                }
+                .font(.subheadline)
+                .listRowBackground(Color.accentColor.opacity(0.06))
+            }
+            if entries.isEmpty {
+                ContentUnavailableView {
+                    if !sectionEntries.isEmpty || filters.read != .all || filters.age != .all || !filters.sources.isEmpty {
+                        Label("No matching articles", systemImage: "line.3.horizontal.decrease.circle")
+                    } else if archived {
+                        Label("Archive is empty", systemImage: "archivebox")
+                    } else {
+                        VStack(spacing: 14) {
+                            Image("PelicanMark").resizable().scaledToFit().frame(width: 124, height: 112)
+                                .accessibilityHidden(true)
+                            Text("Room for a good read").font(.title2.bold())
+                        }
+                    }
+                } description: {
+                    if filters.read != .all || filters.age != .all || !filters.sources.isEmpty { Text("Try changing your filters.") }
+                    else if archived { Text("Archived articles appear here.") }
+                    else if saved == false { Text("Connect Gmail in Settings to receive newsletters here.") }
+                    else { Text("Paste a link or share one from Safari to save it for later.") }
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
+            ForEach(entries) { article in row(article) }
+        }
+        .listStyle(.plain)
+        .onChange(of: entries.map(\.id)) { _, visibleIDs in
+            selected.formIntersection(visibleIDs)
+        }
+        .confirmationDialog("Delete selected articles?", isPresented: $confirmingBulkDelete, titleVisibility: .visible) {
+            Button("Delete \(selected.count) articles", role: .destructive) {
+                let items = store.articles.filter { selected.contains($0.id) }
+                for item in items { stopCopy(item); perform { try store.delete(item.id) } }
+                selected.removeAll()
+                selecting = false
+            }
+        }
+        .navigationTitle(archived ? "Archive" : (saved == true ? "Saved" : (saved == false ? "Inbox" : "Pelican Reader")))
+        .safeAreaInset(edge: .bottom, alignment: .trailing) {
+            if selecting {
+                HStack {
+                    Text("\(selected.count) selected").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button { selected.formUnion(entries.map(\.id)) } label: { Image(systemName: "checkmark.circle") }
+                        .accessibilityLabel("Select all")
+                    if !archived {
+                        Button {
+                            let items = store.articles.filter { selected.contains($0.id) && !$0.isArchived }
+                            for item in items { toggleArchive(item) }
+                            selected.removeAll()
+                        } label: { Image(systemName: "archivebox") }
+                        .accessibilityLabel("Archive selected")
+                        .disabled(selected.isEmpty)
+                    }
+                    Menu { bulkMenu } label: { Label("Actions", systemImage: "ellipsis.circle") }
+                        .disabled(selected.isEmpty)
+                    Button("Done") { selecting = false; selected.removeAll() }
+                }
+                .padding(14).libraryGlass(Capsule()).padding()
+            } else if !archived {
+                Button { addingLink = true } label: {
+                    Image(systemName: "plus").font(.title2.weight(.semibold))
+                        .frame(width: 56, height: 56).libraryGlass(Circle())
+                        .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+                }
+                .accessibilityLabel("Add link").padding(.trailing, 20).padding(.vertical, 12)
+            }
+        }
+        .refreshable {
+            clearedNewsletters.removeAll()
+            refreshLocal()
+            scheduleNewsletterRefresh()
+            await newsletterRefresh?.value
+        }
+        .toolbar {
+            if !selecting && !entries.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Select") { selecting = true }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker("Reading status", selection: $filters.read) {
+                        ForEach(LibraryFilters.Read.allCases, id: \.self) { value in
+                            Text("\(value.rawValue) (\(filters.readCount(value, items: items, now: now)))").tag(value)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    Picker("Age", selection: $filters.age) {
+                        ForEach(LibraryFilters.Age.allCases, id: \.self) { value in
+                            Text("\(value.rawValue) (\(filters.ageCount(value, items: items, now: now)))").tag(value)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    Menu("Sources") {
+                        Button("All sources (\(availableSources.reduce(0) { $0 + $1.count }))") { filters.sources.removeAll() }
+                        ForEach(availableSources, id: \.source) { entry in
+                            Button {
+                                if filters.sources.contains(entry.source) { filters.sources.remove(entry.source) }
+                                else { filters.sources.insert(entry.source) }
+                            } label: {
+                                if filters.sources.contains(entry.source) {
+                                    Label("\(entry.source) (\(entry.count))", systemImage: "checkmark")
+                                } else { Text("\(entry.source) (\(entry.count))") }
+                            }
+                            .menuActionDismissBehavior(.disabled)
+                        }
+                    }
+
+                } label: { Image(systemName: filters.read != .all || filters.age != .all || !filters.sources.isEmpty ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
+                .accessibilityLabel("Filter articles")
+                .disabled(selecting)
+            }
+        }
+    }
+
+    private func row(_ article: LibraryArticle) -> some View {
+        Button {
+            if selecting {
+                if selected.contains(article.id) { selected.remove(article.id) } else { selected.insert(article.id) }
+            } else { open(article) }
+        } label: {
+            HStack(alignment: .center, spacing: 12) {
+                if selecting {
+                    Image(systemName: selected.contains(article.id) ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selected.contains(article.id) ? Color.accentColor : .secondary)
+                }
+                SourceBadge(source: article.displaySource, icon: store.sourceIcon(for: article))
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(article.displaySource.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(article.title).font(.headline.weight(article.isRead ? .regular : .semibold)).foregroundStyle(.primary)
+                    HStack(spacing: 7) {
+                        if !article.isRead { Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(Color.accentColor) }
+                        Text(shortDate(article.displayDate))
+                        if let minutes = article.readingMetadata?.minutes { Text("·"); Text("\(minutes) min") }
+                        Spacer(minLength: 4)
+                        if !store.isCached(article.id) {
+                            Text(status(of: article)).font(.caption2).lineLimit(1).truncationMode(.tail)
+                        }
+                        Image(systemName: statusSymbol(article))
+                            .accessibilityLabel(status(of: article))
+                    }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }.padding(.vertical, 7).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(article.title), \(article.displaySource), \(article.isRead ? "Read" : "Unread"), \(status(of: article))")
+        .contextMenu { menu(article) }
+        .swipeActions(edge: .trailing) {
+            if !selecting {
+                Button { perform { try store.toggleRead(article.id) } } label: {
+                    Label(article.isRead ? "Unread" : "Read", systemImage: "envelope")
+                }.tint(.blue)
+            }
+        }
+        .swipeActions(edge: .leading) {
+            if !selecting {
+                Button { toggleArchive(article) } label: {
+                    Label(article.isArchived ? "Unarchive" : "Archive", systemImage: "archivebox")
+                }.tint(.accentColor)
+            }
+        }
+    }
+
+    private func shortDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate(Calendar.current.isDate(date, equalTo: Date(), toGranularity: .year) ? "MMMd" : "MMMdyyyy")
+        return formatter.string(from: date)
+    }
+
+    @ViewBuilder
+    private func menu(_ article: LibraryArticle) -> some View {
+        Button("Select", systemImage: "checkmark.circle") { selecting = true; selected = [article.id] }
+        Label(status(of: article), systemImage: statusSymbol(article))
+        Button(article.isRead ? "Mark unread" : "Mark read", systemImage: "envelope") { perform { try store.toggleRead(article.id) } }
+        Button(article.isArchived ? "Unarchive" : "Archive", systemImage: "archivebox") { toggleArchive(article) }
+        if !article.isSaved { Button("Move to Saved", systemImage: "bookmark") { perform { try store.moveToSaved(article.id) } } }
+        Button(store.isCached(article.id) ? "Refetch offline copy" : "Fetch offline copy", systemImage: "arrow.down.circle") {
+            fetchCopy(article)
+        }
+        if article.newsletterID == nil {
+            Button("Copy URL", systemImage: "doc.on.doc") { UIPasteboard.general.string = article.sourceURL.absoluteString }
+            Button("Open original", systemImage: "safari") { browser = BrowserRequest(url: article.sourceURL, articleID: article.id) }
+        }
+        if store.isCached(article.id) { Button("Clear offline copy", systemImage: "externaldrive.badge.minus") { clearCopy(article) } }
+        Button("Delete", systemImage: "trash", role: .destructive) { stopCopy(article); perform { try store.delete(article.id) } }
+    }
+
+    private var bulkMenu: some View {
+        let items = store.articles.filter { selected.contains($0.id) }
+        let originals = items.filter { $0.newsletterID == nil }
+        return Group {
+            if items.contains(where: { !$0.isRead }) {
+                Button("Mark read", systemImage: "envelope.open") { for item in items where !item.isRead { perform { try store.toggleRead(item.id) } } }
+            }
+            if items.contains(where: \.isRead) {
+                Button("Mark unread", systemImage: "envelope.badge") { for item in items where item.isRead { perform { try store.toggleRead(item.id) } } }
+            }
+            if items.contains(where: \.isArchived) {
+                Button("Unarchive", systemImage: "tray.and.arrow.up") { for item in items where item.isArchived { toggleArchive(item) } }
+            }
+            if items.contains(where: { !$0.isSaved }) {
+                Button("Move to Saved", systemImage: "bookmark") { for item in items where !item.isSaved { perform { try store.moveToSaved(item.id) } } }
+            }
+            if items.contains(where: { !store.isCached($0.id) }) {
+                Button("Fetch offline copies", systemImage: "arrow.down.circle") { for item in items where !store.isCached(item.id) { fetchCopy(item) } }
+            }
+            Button("Refetch offline copies", systemImage: "arrow.clockwise") { for item in items { fetchCopy(item) } }
+            if items.contains(where: { store.isCached($0.id) }) {
+                Button("Clear offline copies", systemImage: "externaldrive.badge.minus") { for item in items where store.isCached(item.id) { clearCopy(item) } }
+            }
+            if !originals.isEmpty {
+                Button("Copy URLs", systemImage: "doc.on.doc") { UIPasteboard.general.string = originals.map { $0.sourceURL.absoluteString }.joined(separator: "\n") }
+                Menu("Open original", systemImage: "safari") {
+                    ForEach(originals) { item in
+                        Button(item.title) { browser = BrowserRequest(url: item.sourceURL, articleID: item.id) }
+                    }
+                }
+            }
+            Button("Delete", systemImage: "trash", role: .destructive) { confirmingBulkDelete = true }
+        }
+    }
+
+    private var settings: some View {
+        Form {
+            Section("Library") {
+                Toggle("Separate Inbox and Saved", isOn: Binding(
+                    get: { store.splitInbox },
+                    set: { enabled in perform { try store.setSplitInbox(enabled) }; if !enabled && tab == .saved { tab = .inbox } }
+                ))
+                .accessibilityIdentifier("split-inbox")
+            }
+            PublisherWebsitesSection(store: store) { url in
+                browser = BrowserRequest(url: url)
+            } addLogin: {
+                addingPublisher = true
+            } reportError: { error in
+                feedback = error.localizedDescription
+            }
+            GmailSettingsSection(service: gmail, label: store.newsletterLabel, onSetLabel: { label in
+                try store.setNewsletterLabel(label)
+            }, onConnected: {
+                scheduleNewsletterRefresh()
+                await newsletterRefresh?.value
+            })
+            Section("Offline storage") {
+                LabeledContent("Used", value: ByteCountFormatter.string(
+                    fromByteCount: Int64(store.cacheUsageBytes), countStyle: .decimal
+                ))
+                Stepper(value: Binding(
+                    get: { store.cacheLimitBytes / 1_000_000 },
+                    set: { mb in perform { try store.setCacheLimit(mb * 1_000_000) } }
+                ), in: 50...5000, step: 50) {
+                    Text("Limit \(store.cacheLimitBytes / 1_000_000) MB")
+                }
+                Menu("Clear offline copies", systemImage: "trash") {
+                    ForEach(CacheSelection.allCases) { option in
+                        Button(option.rawValue, role: .destructive) {
+                            for article in store.articles where option.contains(article) {
+                                stopCopy(article)
+                            }
+                            perform { try store.clearSnapshots(option) }
+                        }
+                    }
+                }
+            }
+            Section {
+                Button("Export backup", systemImage: "square.and.arrow.up") {
+                    perform {
+                        backup = LibraryBackup(data: try store.exportBackup(draining: SharedInbox.appGroup()))
+                        exporting = true
+                    }
+                }
+                Button("Restore backup", systemImage: "square.and.arrow.down") {
+                    importing = true
+                }
+                .disabled(!store.articles.isEmpty)
+            } header: {
+                Text("Library backup")
+            } footer: {
+                Text("Save your library to a location in Files. Backups include reading status, newsletter titles, and recovery IDs. Restore into an empty library and fetch offline copies again.")
+            }
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-enable-test-fixtures") {
+                testFixtures
+            }
+            #endif
+        }
+        .navigationTitle("Settings")
+        .sheet(isPresented: $addingPublisher) {
+            PublisherLoginSheet { try store.rememberPublisher($0) }
+        }
+    }
+
+    #if DEBUG
+    private var testFixtures: some View {
+        Section("Test fixtures") {
+            Button(simulateOffline ? "Simulate reconnect" : "Simulate offline") {
+                simulateOffline.toggle()
+            }
+            .accessibilityIdentifier("simulate-connection")
+            Button("Import sample newsletter", systemImage: "envelope.badge") {
+                perform {
+                    for sample in try NewsletterPrototype.samples() {
+                        try store.saveNewsletter(sourceID: sample.sourceID, snapshot: sample.snapshot)
+                    }
+                    tab = .inbox
+                }
+            }
+            if let fixture = ProcessInfo.processInfo.environment["PELICAN_FIXTURE_URL"] {
+                Button("Add fixture article", systemImage: "link") {
+                    addLink(fixture)
+                    tab = .inbox
+                }
+            }
+        }
+    }
+    #endif
+
+    private func open(_ article: LibraryArticle) {
+        perform {
+            if let snapshot = try store.readSnapshot(for: article.id) {
+                reader = OpenArticle(id: article.id, snapshot: snapshot, archived: article.isArchived)
+            } else {
+                if article.isArchived || article.newsletterID != nil || queue.states[article.id] == nil {
+                    fetchCopy(article)
+                }
+                if case .failed = queue.states[article.id] { feedback = status(of: article) }
+                if let failure = newsletterFailures[article.id] { feedback = failure }
+            }
+        }
+    }
+
+    private func statusSymbol(_ article: LibraryArticle) -> String {
+        if newsletterTasks[article.id] != nil { return "arrow.triangle.2.circlepath" }
+        if newsletterFailures[article.id] != nil { return "exclamationmark.triangle" }
+        switch queue.states[article.id] {
+        case .failed: return "exclamationmark.triangle"
+        case .waitingForConnection: return "wifi.slash"
+        case .queued: return "clock"
+        case .fetching: return "arrow.triangle.2.circlepath"
+        case nil: return store.isCached(article.id) ? "checkmark.circle" : "arrow.down.circle"
+        }
+    }
+
+    private func status(of article: LibraryArticle) -> String {
+        if store.isCached(article.id) {
+            if case let .failed(message) = queue.states[article.id] { return "Available offline. Refresh failed. " + message }
+            if let message = newsletterFailures[article.id] { return "Available offline. Refresh failed. " + message }
+            return "Available offline"
+        }
+        if article.newsletterID != nil {
+            if newsletterTasks[article.id] != nil { return "Fetching" }
+            if !hasConnection { return "Waiting for a connection" }
+            return newsletterFailures[article.id] ?? "Offline copy unavailable"
+        }
+        switch queue.states[article.id] {
+        case .queued: return "Queued"
+        case .waitingForConnection: return "Waiting for a connection"
+        case .fetching: return "Fetching"
+        case let .failed(message): return message
+        case nil: return "Offline copy unavailable"
+        }
+    }
+
+    private func fetchCopy(_ article: LibraryArticle) {
+        guard article.newsletterID != nil else {
+            queue.enqueue(article, in: store, allowArchived: true, replacing: store.isCached(article.id))
+            return
+        }
+        newsletterRequests.insert(article.id)
+        resumeNewsletterCopies()
+    }
+
+    private func resumeNewsletterCopies() {
+        guard hasConnection && scenePhase == .active else { return }
+        for article in store.articles where newsletterRequests.contains(article.id) {
+            guard newsletterTasks.count < 2 else { break }
+            if let sourceID = article.newsletterID, newsletterTasks[article.id] == nil {
+                fetchNewsletter(sourceID, for: article.id)
+            }
+        }
+    }
+
+    private func fetchNewsletter(_ sourceID: String, for id: UUID) {
+        newsletterFailures[id] = nil
+        newsletterTasks[id] = Task {
+            defer {
+                if !Task.isCancelled {
+                    newsletterTasks[id] = nil
+                    newsletterRequests.remove(id)
+                    resumeNewsletterCopies()
+                }
+            }
+            do {
+                let item = try await gmail.rehydrate(sourceID: sourceID)
+                try Task.checkCancellation()
+                try store.store(item.snapshot, for: id, replacing: true)
+                if !store.isCached(id) { newsletterFailures[id] = "The offline storage limit is full." }
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled { newsletterFailures[id] = error.localizedDescription }
+            }
+        }
+    }
+
+    private func toggleArchive(_ article: LibraryArticle) {
+        perform {
+            try store.toggleArchive(article.id)
+            if article.isArchived, let updated = store.articles.first(where: { $0.id == article.id }) {
+                if updated.newsletterID == nil { queue.enqueue(updated, in: store) }
+                else if !store.isCached(updated.id) { fetchCopy(updated) }
+            } else {
+                stopCopy(article)
+            }
+        }
+    }
+
+    private func stopCopy(_ article: LibraryArticle) {
+        queue.remove(article.id)
+        newsletterRequests.remove(article.id)
+        newsletterTasks.removeValue(forKey: article.id)?.cancel()
+        newsletterFailures[article.id] = nil
+        if article.newsletterID != nil { clearedNewsletters.insert(article.id) }
+    }
+
+    private func clearCopy(_ article: LibraryArticle) {
+        stopCopy(article)
+        perform { try store.clearSnapshot(article.id) }
+    }
+
+    private func saveSnapshot(_ snapshot: PageSnapshot, for articleID: UUID? = nil) throws {
+        let existingID = store.articles.first(where: { $0.id == articleID })?.id
+        let id = try existingID ?? store.saveLink(snapshot.originalURL)
+        guard !store.isCached(id) else { throw LibraryError.offlineCopyExists }
+        queue.remove(id)
+        try store.store(snapshot, for: id)
+    }
+
+    private func submitLink(_ text: String) {
+        guard let url = LinkInput.parse(text) else {
+            linkError = "Enter an HTTP or HTTPS link."
+            return
+        }
+        do {
+            try saveLink(url)
+            linkError = nil
+            linkText = ""
+            addingLink = false
+        } catch {
+            linkError = error.localizedDescription
+        }
+    }
+
+    private func addLink(_ text: String) {
+        guard let url = LinkInput.parse(text) else {
+            feedback = "Copy an HTTP or HTTPS link and try again."
+            return
+        }
+        perform { try saveLink(url) }
+    }
+
+    private func saveLink(_ url: URL) throws {
+        let id = try store.saveLink(url)
+        if let item = store.articles.first(where: { $0.id == id }), !item.isArchived {
+            queue.enqueue(item, in: store)
+        }
+    }
+
+    private func refreshLocal() {
+        perform { try store.refreshCacheIndex() }
+        if let inbox = try? SharedInbox.appGroup() {
+            perform { try store.drain(inbox) }
+        }
+        queue.enqueueInbox(in: store)
+    }
+
+    private func scheduleNewsletterRefresh() {
+        guard newsletterRefresh == nil, hasConnection else { return }
+        newsletterRefresh = Task {
+            defer { if !Task.isCancelled { newsletterRefresh = nil } }
+            await refreshNewsletters()
+        }
+    }
+
+    private func refreshNewsletters() async {
+        guard hasConnection else { return }
+        await gmail.refresh(label: store.newsletterLabel, shouldImport: { sourceID in
+            hasConnection && store.shouldImportNewsletter(sourceID, excluding: clearedNewsletters)
+        }, save: { item in
+            try Task.checkCancellation()
+            if hasConnection && store.shouldImportNewsletter(item.sourceID, excluding: clearedNewsletters) {
+                try store.saveNewsletter(sourceID: item.sourceID, snapshot: item.snapshot)
+            }
+        })
+        // Upgrade only cached entries belonging to the connected account. The seven-day
+        // list query still governs all new imports, including after a long absence.
+        guard let account = gmail.account else { return }
+        guard !Task.isCancelled, hasConnection else { return }
+        for article in store.articles where store.needsNewsletterUpgrade(article) {
+            guard let sourceID = article.newsletterID,
+                  GmailNewsletterID(sourceID: sourceID)?.accountID == account.id,
+                  !clearedNewsletters.contains(article.id) else { continue }
+            newsletterRequests.insert(article.id)
+        }
+        resumeNewsletterCopies()
+    }
+
+    private func cancelNewsletterWork() {
+        newsletterRefresh?.cancel()
+        newsletterRefresh = nil
+        gmail.cancelRefresh()
+        for task in newsletterTasks.values { task.cancel() }
+        newsletterTasks.removeAll()
+    }
+
+    private func perform(_ action: () throws -> Void) {
+        do { try action() } catch { feedback = error.localizedDescription }
+    }
+}
+
+private struct LibraryBackup: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    let data: Data
+
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        self.data = data
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func libraryGlass<S: Shape>(_ shape: S) -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: shape)
+        } else {
+            self.background(.regularMaterial, in: shape)
+        }
+    }
+}
+
+
+struct SourceBadge: View {
+    let source: String
+    let icon: Data?
+
+    private var initials: String {
+        let words = source.split(whereSeparator: { $0.isWhitespace }).filter { $0.lowercased() != "the" }
+        let letters = words.prefix(2).compactMap(\.first)
+        return letters.isEmpty ? String(source.prefix(1)).uppercased() : String(letters).uppercased()
+    }
+
+    private var hue: Double {
+        let hash = source.lowercased().utf8.reduce(UInt64(5381)) { ($0 &* 33) &+ UInt64($1) }
+        return Double(hash % 360) / 360
+    }
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 11).fill(Color(hue: hue, saturation: 0.32, brightness: 0.9))
+            if let icon, let image = UIImage(data: icon) {
+                Image(uiImage: image).resizable().scaledToFit().padding(7)
+            } else {
+                Text(initials).lineLimit(1).minimumScaleFactor(0.65)
+                    .font(.system(size: initials.count > 1 ? 16 : 19, weight: .bold, design: .rounded))
+                    .foregroundStyle(Color(hue: hue, saturation: 0.68, brightness: 0.35))
+            }
+        }
+        .frame(width: 42, height: 42)
+        .accessibilityHidden(true)
+    }
+}

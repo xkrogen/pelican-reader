@@ -1,0 +1,25 @@
+# Development and testing
+
+Use [the setup guide](docs/setup.md) for optional accounts. The automated suite uses local fixtures and requires no personal data.
+
+## Run the checks
+
+On an Apple silicon Mac with Xcode, an installed iPhone simulator and Python 3, run these commands from the repository root.
+
+```sh
+python3 -B -m unittest discover -s Scripts -p 'test_*.py'
+Scripts/ci-simulator.sh
+```
+
+The helper starts a loopback fixture server on port 8765, chooses an installed iPhone, runs the shared Xcode scheme serially and stops the server. Set `SIMULATOR_ID` to a dedicated simulator UDID to choose the destination. The tests share fixture counters, WebKit state and an App Group queue. Use a test simulator with no personal accounts.
+
+For one test class, use `Scripts/ci-simulator.sh -only-testing:PelicanReaderTests/LibraryFiltersTests`. The Python tests use fake device and signing responses.
+
+## Manual checks
+
+- Add `-enable-test-fixtures` and `-library-test-id` followed by a fresh UUID as Debug launch arguments. Import a sample newsletter from Settings.
+- Choose **Simulate offline**, save a link in the message and confirm it waits for connectivity. Choose **Simulate reconnect** and verify that the copy downloads. This switch controls the app’s connection state only.
+- For a share test, run `python3 Scripts/fixture_server.py`, visit `http://127.0.0.1:8765/article` in the simulator’s Safari, share it to Pelican, then reopen the app.
+- The public OpenAI and GitHub media checks are opt-in. Set the test-runner environment variables `PELICAN_LIVE_GIT_JS_TEST`, `PELICAN_LIVE_ANIMATION_TEST` and `PELICAN_LIVE_VIDEO_TEST` to `1` for those checks. The private corpus test is also excluded by default. Never publish its inputs, screenshots or results.
+
+When reporting a problem, include the iOS and Xcode versions, steps to reproduce, expected behavior and actual behavior. Use fictional data or public URLs with tracking and account parameters removed.
