@@ -22,15 +22,20 @@ final class LinkBrowserUITests: XCTestCase {
         continueAfterFailure = false
         XCTAssertTrue(saved.waitForExistence(timeout: 30))
         saved.tap()
-        let publicLink = app.webViews.links["Public story link"]
-        XCTAssertTrue(publicLink.waitForExistence(timeout: 10))
+        // The sheet can appear well before WebKit publishes the document's
+        // accessibility tree on a cold simulator. Wait for each stage separately.
+        let reader = app.webViews.firstMatch
+        XCTAssertTrue(reader.waitForExistence(timeout: 20), "The saved reader did not open")
+        let publicLink = reader.links["Public story link"]
+        XCTAssertTrue(publicLink.waitForExistence(timeout: 45), "The offline document did not expose its links")
+        XCTAssertTrue(publicLink.wait(for: \.isHittable, toEqual: true, timeout: 10))
         publicLink.tap()
         XCTAssertTrue(app.staticTexts["Public Harbor Preview"].waitForExistence(timeout: 15))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
         XCTAssertTrue(app.staticTexts["Public Harbor Preview"].waitForNonExistence(timeout: 5))
 
-        let protectedLink = app.webViews.links["Protected story link"]
-        XCTAssertTrue(protectedLink.waitForExistence(timeout: 5))
+        let protectedLink = reader.links["Protected story link"]
+        XCTAssertTrue(protectedLink.wait(for: \.isHittable, toEqual: true, timeout: 10))
         protectedLink.tap()
         let open = app.buttons["Open"]
         XCTAssertTrue(open.waitForExistence(timeout: 5))
