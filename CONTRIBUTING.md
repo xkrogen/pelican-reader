@@ -23,3 +23,18 @@ For one test class, use `Scripts/ci-simulator.sh -only-testing:PelicanReaderTest
 - The public OpenAI and GitHub media checks are opt-in. Set the test-runner environment variables `PELICAN_LIVE_GIT_JS_TEST`, `PELICAN_LIVE_ANIMATION_TEST` and `PELICAN_LIVE_VIDEO_TEST` to `1` for those checks. The private corpus test is also excluded by default. Never publish its inputs, screenshots or results.
 
 When reporting a problem, include the iOS and Xcode versions, steps to reproduce, expected behavior and actual behavior. Use fictional data or public URLs with tracking and account parameters removed.
+
+## Before pushing
+
+Install [Gitleaks](https://github.com/gitleaks/gitleaks) 8.30.1 on your PATH. In a fresh clone with the default Git hooks directory, run the following from the repository root.
+
+```sh
+install -m 755 .githooks/pre-push .git/hooks/pre-push
+python3 Scripts/push_guard.py --ci
+```
+
+If you already use a pre-push hook or a custom hooks directory, integrate the guard into your existing hook and pass it Git’s ref updates on standard input. The guard also supports a local binary at `.git/tools/gitleaks`.
+
+The hook scans the history reachable from each branch or tag being pushed, including intermediate commits, commit messages and annotated tags. It rejects private paths such as session journals, signing files and test results even when force-added. Missing scanners and incomplete history block the push. Fix the affected commits before retrying. Deleting a file in a later commit leaves the original in history.
+
+Hooks are local to a checkout and can be bypassed. GitHub Actions repeats the checks after upload. Review your staged changes before committing, especially screenshots and other binary files. Automated checks cannot identify every secret or recognize all personal content.

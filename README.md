@@ -56,3 +56,13 @@ Choose the **PelicanReader** scheme, select an iPhone simulator and press **⌘R
 Pelican is a build-from-source project. Some sites block capture, require an active subscription or rely on a live service. Pelican can fall back to a static copy, and evicted pages can only be fetched again while the original is available. There’s no cross-device sync.
 
 Found a page that breaks? [Report a reproducible issue](https://github.com/xkrogen/pelican-reader/issues/new) using a public example. See [security reporting](SECURITY.md) for private disclosures.
+
+## License
+
+Code and documentation are available under the [MIT License](LICENSE). The original Pelican mark and app icon artwork are reserved separately and are not covered by that license.
+
+- `PelicanReader/Assets.xcassets/PelicanMark.imageset/pelican-mark.svg`
+- `PelicanReader/Assets.xcassets/AppIcon.appiconset/PelicanReaderAppIcon.png`
+- `docs/branding/pelican-app-icon.svg`
+
+Third-party dependencies retain their respective licenses.
