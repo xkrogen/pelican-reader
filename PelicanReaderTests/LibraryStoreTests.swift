@@ -4,6 +4,30 @@ import UIKit
 
 final class LibraryStoreTests: XCTestCase {
     @MainActor
+    func testDisplayTitleRemovesOnlyPublisherBranding() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore(at: root)
+        try store.saveLink(XCTUnwrap(URL(string: "https://www.nytimes.com/sample")))
+        var article = try XCTUnwrap(store.articles.first)
+        let headline = "Opinion | I Enrolled an A.I. Agent in College. It Just Graduated."
+        for title in ["\(headline) - The New York Times", "THE NEW YORK TIMES | \(headline)",
+                      "The New York Times: \(headline) — The New York Times", "\(headline)·The New York Times"] {
+            article.title = title
+            XCTAssertEqual(article.displayTitle, headline)
+            XCTAssertEqual(article.title, title)
+        }
+        for title in ["The New York Times", "The New York Times Wins", "Inside The New York Times | Opinion",
+                      "The New York Times - ", "Opinion | The New York Times Magazine", "The New York Times-style layout"] {
+            article.title = title
+            XCTAssertEqual(article.displayTitle, title.trimmingCharacters(in: .whitespaces))
+        }
+        article.readingMetadata = PageReadingMetadata(publishedAt: nil, text: nil, sourceName: "News (UK)")
+        article.title = "Markets – News (UK)"
+        XCTAssertEqual(article.displayTitle, "Markets")
+    }
+
+    @MainActor
     func testSeparateInboxAndSavedPreserveReceiptDateAndDestinationAcrossRestore() throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -32,6 +56,9 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertTrue(saved.isSaved)
         XCTAssertFalse(saved.isArchived)
         XCTAssertEqual(saved.displaySource, "Morning Report")
+        var newsletter = saved
+        newsletter.title = "Morning Report | News"
+        XCTAssertEqual(newsletter.displayTitle, newsletter.title)
         XCTAssertEqual(saved.displayDate, received)
         XCTAssertFalse(restored.isCached(mail.id))
     }

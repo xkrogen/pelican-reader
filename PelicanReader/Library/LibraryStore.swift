@@ -36,6 +36,31 @@ struct LibraryArticle: Codable, Identifiable, Equatable {
         }
     }
 
+    var displayTitle: String {
+        guard newsletterID == nil else { return title }
+        let source = displaySource
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        var headline = title.trimmingCharacters(in: whitespace)
+        // A publisher may itself be the subject of a headline. Only remove
+        // standalone branding, never a word inside the headline.
+        let separators = "|｜-–—‒•·:»«›‹"
+        for suffix in [false, true] {
+            let options: String.CompareOptions = suffix ? [.anchored, .backwards, .caseInsensitive] : [.anchored, .caseInsensitive]
+            guard let match = headline.range(of: source, options: options) else { continue }
+            let remainder = suffix ? headline[..<match.lowerBound] : headline[match.upperBound...]
+            let trimmed = remainder.trimmingCharacters(in: whitespace)
+            guard let boundary = suffix ? trimmed.last : trimmed.first, separators.contains(boundary) else { continue }
+            let rest = suffix ? trimmed.dropLast() : trimmed.dropFirst()
+            if boundary == "-", remainder.count == trimmed.count,
+               (suffix ? rest.last : rest.first)?.isWhitespace != true { continue }
+            let candidate = rest.trimmingCharacters(in: whitespace)
+            if !candidate.isEmpty && candidate.caseInsensitiveCompare(source) != .orderedSame {
+                headline = candidate
+            }
+        }
+        return headline.isEmpty ? title : headline
+    }
+
     fileprivate init(url: URL, title: String, newsletterID: String? = nil) {
         id = UUID()
         requestedURL = url

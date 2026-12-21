@@ -134,7 +134,7 @@ private struct LibraryTabs: View {
         }
         .sheet(item: $reader) { article in
             ArticleSheet(article: article, publishers: store.publisherLogins, isOnline: hasConnection, savedTitle: { url in
-                store.articles.first { $0.newsletterID == nil && ($0.requestedURL == url || $0.sourceURL == url) && $0.title != url.host() && $0.title != url.absoluteString }?.title
+                store.articles.first { $0.newsletterID == nil && ($0.requestedURL == url || $0.sourceURL == url) && $0.title != url.host() && $0.title != url.absoluteString }?.displayTitle
             }, onReady: {
                 perform { try store.markOpened(article.id) }
             }, onSaveLink: { url in
@@ -352,7 +352,8 @@ private struct LibraryTabs: View {
     }
 
     private func row(_ article: LibraryArticle) -> some View {
-        Button {
+        let title = article.displayTitle
+        return Button {
             if selecting {
                 if selected.contains(article.id) { selected.remove(article.id) } else { selected.insert(article.id) }
             } else { open(article) }
@@ -365,7 +366,7 @@ private struct LibraryTabs: View {
                 SourceBadge(source: article.displaySource, icon: store.sourceIcon(for: article))
                 VStack(alignment: .leading, spacing: 7) {
                     Text(article.displaySource.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
-                    Text(article.title).font(.headline.weight(article.isRead ? .regular : .semibold)).foregroundStyle(.primary)
+                    Text(title).font(.headline.weight(article.isRead ? .regular : .semibold)).foregroundStyle(.primary)
                     HStack(spacing: 7) {
                         if !article.isRead { Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(Color.accentColor) }
                         Text(shortDate(article.displayDate))
@@ -381,7 +382,7 @@ private struct LibraryTabs: View {
             }.padding(.vertical, 7).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(article.title), \(article.displaySource), \(article.isRead ? "Read" : "Unread"), \(status(of: article))")
+        .accessibilityLabel("\(title), \(article.displaySource), \(article.isRead ? "Read" : "Unread"), \(status(of: article))")
         .contextMenu { menu(article) }
         .swipeActions(edge: .trailing) {
             if !selecting {
@@ -450,7 +451,7 @@ private struct LibraryTabs: View {
                 Button("Copy URLs", systemImage: "doc.on.doc") { UIPasteboard.general.string = originals.map { $0.sourceURL.absoluteString }.joined(separator: "\n") }
                 Menu("Open original", systemImage: "safari") {
                     ForEach(originals) { item in
-                        Button(item.title) { browser = BrowserRequest(url: item.sourceURL, articleID: item.id) }
+                        Button(item.displayTitle) { browser = BrowserRequest(url: item.sourceURL, articleID: item.id) }
                     }
                 }
             }
@@ -557,7 +558,7 @@ private struct LibraryTabs: View {
     private func open(_ article: LibraryArticle) {
         perform {
             if let snapshot = try store.readSnapshot(for: article.id) {
-                reader = OpenArticle(id: article.id, snapshot: snapshot, archived: article.isArchived)
+                reader = OpenArticle(id: article.id, displayTitle: article.displayTitle, snapshot: snapshot, archived: article.isArchived)
             } else {
                 if article.isArchived || article.newsletterID != nil || queue.states[article.id] == nil {
                     fetchCopy(article)

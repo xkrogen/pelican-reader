@@ -114,6 +114,7 @@ struct PublisherLoginSheet: View {
 
 struct OpenArticle: Identifiable {
     let id: UUID
+    let displayTitle: String
     let snapshot: PageSnapshot
     let archived: Bool
 }
@@ -385,7 +386,7 @@ struct ArticleSheet: View {
             Button("Done") { dismiss() }
                 .font(.subheadline.weight(.semibold))
                 .frame(minHeight: 44)
-            Text(article.snapshot.title)
+            Text(article.displayTitle)
                 .font(.headline)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
