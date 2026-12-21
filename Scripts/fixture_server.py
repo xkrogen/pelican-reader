@@ -224,7 +224,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 <meta name="viewport" content="width=device-width,initial-scale=1"><style>a{{display:block;padding:16px}}</style>
                 <title>Fixture Reading List</title></head><body><main><h1>Fixture Reading List</h1>
                 <p><a href="http://localhost:{self.server.server_port}/session/redirect?trial={trial}">Protected story link</a></p>
-                <p><a href="http://127.0.0.1:{self.server.server_port}/public-preview">Public story link</a></p>
+                <p><a href="http://127.0.0.1:{self.server.server_port}/track/story?uid=42">Public story link</a></p>
                 </main></body></html>"""
                 self.send_body(200, index, "text/html; charset=utf-8",
                     cookie=f"pelican_fixture_auth={trial}; Path=/session; Max-Age=300; HttpOnly; SameSite=Strict")
@@ -243,6 +243,11 @@ class FixtureHandler(BaseHTTPRequestHandler):
                     self.send_body(200, TEASER, "text/html; charset=utf-8")
                 else:
                     self.send_body(401, "<title>Sign in</title><p>Sign in to read.</p>", "text/html; charset=utf-8")
+        elif path == "/track/story" and parsed.query == "uid=42":
+            self.send_response(302)
+            self.send_header("Location", "/public-preview")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif path == "/public-preview":
             self.send_body(200, "<html><head><title>Public Harbor Preview</title></head><body><h1>Public Harbor Preview</h1><p>A public story for link previews.</p></body></html>", "text/html; charset=utf-8")
         elif path == "/assets/publisher.css":

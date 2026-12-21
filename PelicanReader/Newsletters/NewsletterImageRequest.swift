@@ -39,7 +39,7 @@ enum NewsletterImageRequest {
     ) async -> (url: URL, data: Data)? {
         var url = initial
         var visited: Set<URL> = []
-        for _ in 0..<3 {
+        for _ in 0..<(allowArticleRedirects ? 8 : 3) {
             guard !Task.isCancelled, let target = previewTarget(url, allowLocalFixture: allowLocalFixture,
                                                                 allowArticleRedirects: allowArticleRedirects),
                   visited.insert(target).inserted,
@@ -50,7 +50,7 @@ enum NewsletterImageRequest {
             } else {
                 guard let data = response.data else { return nil }
                 if allowArticleRedirects, url.scheme == "https", url.host() == target.host() {
-                    // The browser needs the publisher's exact URL. Only the anonymous request uses the scrubbed query.
+                    // Keep the fragment for navigation even though HTTP requests omit it.
                     return (url, data)
                 }
                 return (target, data)
@@ -66,25 +66,22 @@ enum NewsletterImageRequest {
     ) -> URL? {
         #if DEBUG && targetEnvironment(simulator)
         if allowLocalFixture, ProcessInfo.processInfo.arguments.contains("-enable-test-fixtures"),
-           url.absoluteString == "http://127.0.0.1:8765/public-preview" { return url }
+           (url.absoluteString == "http://127.0.0.1:8765/public-preview" ||
+            (allowArticleRedirects && url.absoluteString == "http://127.0.0.1:8765/track/story?uid=42")) { return url }
         #endif
         let address = url.absoluteString.removingPercentEncoding ?? url.absoluteString
-        guard address.range(of: #"(?i)unsub|remove|sign[-_]?in|login|opt[-_]?out|logout|sign[-_]?out|magic[-_]?link|password|verify|confirm|activate|delete|token=|reset|auth/"#,
-                            options: .regularExpression) == nil else { return nil }
-        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return nil }
-        // Some click URLs carry the destination in an opaque path. Only a tapped
-        // link may resolve the article route. Other routes can perform account actions.
-        let opaqueClick = parts.percentEncodedPath.range(
-            of: #"^/f/[^/]+/[A-Za-z0-9_-]+~~/[A-Za-z0-9_-]+~/[A-Za-z0-9_~-]+$"#,
-            options: .regularExpression
-        ) != nil
-        if opaqueClick {
-            guard allowArticleRedirects, parts.scheme?.lowercased() == "https",
-                  parts.percentEncodedPath.hasPrefix("/f/a/"), parts.query == nil else { return nil }
-        } else if url.pathComponents.contains(where: { $0.count > 120 && (!$0.contains("-") || $0.contains("~")) }) {
-            return nil
+        let accountAction = #"(?i)(?:^|[/?&=._-])(?:unsub(?:scribe)?|remove|sign[-_]?in|login|opt[-_]?out|logout|sign[-_]?out|magic[-_]?link|password|verify|confirm|activate|delete|reset|auth)(?:$|[/?&=._#-])"#
+        guard address.range(of: accountAction, options: .regularExpression) == nil else { return nil }
+
+        // Tapped links may be signed. Preserve every query field and apply the
+        // same policy at each redirect, independent of the image tracker filter.
+        if allowArticleRedirects {
+            return validatedURL(url.absoluteString, tapped: true)
         }
-        // Drop campaign fields only from the anonymous title lookup. Keep the encoded
+        guard !address.lowercased().contains("token="),
+              !url.pathComponents.contains(where: { $0.count > 120 && (!$0.contains("-") || $0.contains("~")) }),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return nil }
+        // Drop campaign fields from background metadata requests. Keep the encoded
         // values and ordering of article parameters, including repeated keys.
         if let query = parts.percentEncodedQuery {
             let fields = query.split(separator: "&", omittingEmptySubsequences: false)
@@ -108,8 +105,12 @@ enum NewsletterImageRequest {
     }
 
     static func eligible(_ source: String) -> URL? {
+        validatedURL(source, tapped: false)
+    }
+
+    private static func validatedURL(_ source: String, tapped: Bool) -> URL? {
         let address = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard address.utf8.count <= 4096,
+        guard address.utf8.count <= (tapped ? 16_384 : 4096),
               var parts = URLComponents(string: address.hasPrefix("//") ? "https:" + address : address),
               let scheme = parts.scheme?.lowercased(), scheme == "https" || scheme == "http",
               parts.user == nil, parts.password == nil,
@@ -120,7 +121,7 @@ enum NewsletterImageRequest {
               !["local", "localhost", "internal", "lan", "home", "arpa", "test", "invalid", "example"]
                 .contains(host.split(separator: ".").last.map(String.init) ?? "")
         else { return nil }
-        guard !isTracker(parts) else { return nil }
+        guard tapped || !isTracker(parts) else { return nil }
         parts.scheme = "https"
         parts.port = nil
         parts.fragment = nil

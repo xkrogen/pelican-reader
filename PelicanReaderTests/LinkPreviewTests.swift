@@ -26,16 +26,32 @@ final class LinkPreviewTests: XCTestCase {
                        "https://news.example.org/story?id=a%2Bb&id=4")
     }
 
-    func testOnlyTappedArticleRoutesCanResolveOpaqueRedirects() {
+    func testTappedLinksPreserveTrackingRedirectsAndEncodedQueries() {
         let key = String(repeating: "aB0-", count: 40)
-        let origin = "https://dispatch.example.org/f"
-        let article = URL(string: "\(origin)/a/fakeid~~/version~/\(key)~~")!
-        let accountAction = URL(string: "\(origin)/settings/fakeid~~/version~/\(key)~~")!
-        XCTAssertNil(NewsletterImageRequest.previewTarget(article))
-        XCTAssertEqual(NewsletterImageRequest.previewTarget(article, allowArticleRedirects: true), article)
-        XCTAssertNil(NewsletterImageRequest.previewTarget(accountAction, allowArticleRedirects: true))
-        XCTAssertNil(NewsletterImageRequest.previewTarget(article.appending(queryItems: [.init(name: "tracking_id", value: "7")]),
-                                                         allowArticleRedirects: true))
+        let links = [
+            "https://tracking.example.org/CL0/https:%2F%2Fnews.example.org%2Fstory/1/\(key)?uid=42&utm_source=mail&token=a%2Bb#section",
+            "https://dispatch.example.org/f/a/fakeid~~/version~/\(key)~~?tracking_id=7&uid=2",
+            "https://dispatch.example.org/f/settings/fakeid~~/version~/\(key)~~?token=a%2Bb&id=3"
+        ]
+        for link in links {
+            let url = URL(string: link)!
+            let expected = link.components(separatedBy: "#")[0]
+            XCTAssertEqual(NewsletterImageRequest.previewTarget(url, allowArticleRedirects: true)?.absoluteString, expected)
+            XCTAssertTrue(NewsletterImageRequest.isLivePreviewEligible(url))
+        }
+        XCTAssertNil(NewsletterImageRequest.previewTarget(URL(string: links[1])!))
+        XCTAssertNil(NewsletterImageRequest.eligible(links[0]))
+        let http = URL(string: "http://tracking.example.org/track?uid=4")!
+        XCTAssertEqual(NewsletterImageRequest.previewTarget(http, allowArticleRedirects: true)?.absoluteString,
+                       "https://tracking.example.org/track?uid=4")
+    }
+
+    func testTappedLinksStillRejectExplicitAccountActionsAndPrivateAddresses() {
+        for link in ["https://news.example.org/unsubscribe", "https://news.example.org/reset?token=1",
+                     "https://news.example.org/login", "https://news.example.org/?action=logout",
+                     "https://127.0.0.1/story", "https://site.local/story"] {
+            XCTAssertNil(NewsletterImageRequest.previewTarget(URL(string: link)!, allowArticleRedirects: true), link)
+        }
     }
 
     func testPreviewDropsRecipientIdentifiersOnlyFromRecognizedNewsletterCampaign() {

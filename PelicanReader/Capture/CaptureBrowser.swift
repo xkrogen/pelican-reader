@@ -45,7 +45,7 @@ final class CaptureBrowser: NSObject, ObservableObject {
         }
         #endif
         guard target.scheme == "https", let host = target.host()?.lowercased(),
-              NewsletterImageRequest.previewTarget(target) != nil else { return false }
+              NewsletterImageRequest.previewTarget(target, allowArticleRedirects: true) != nil else { return false }
         return publishers.contains { host == $0.id || host.hasSuffix("." + $0.id) }
     }
 
