@@ -272,7 +272,8 @@ private struct LibraryTabs: View {
                 selecting = false
             }
         }
-        .navigationTitle(archived ? "Archive" : (saved == true ? "Saved" : (saved == false ? "Inbox" : "Pelican Reader")))
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, alignment: .trailing) {
             if selecting {
                 HStack {
@@ -310,6 +311,15 @@ private struct LibraryTabs: View {
             await newsletterRefresh?.value
         }
         .toolbar {
+            if #available(iOS 26, *) {
+                ToolbarItem(placement: .topBarLeading) {
+                    libraryTitle(archived: archived, saved: saved)
+                }.sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .topBarLeading) {
+                    libraryTitle(archived: archived, saved: saved)
+                }
+            }
             if !selecting && !entries.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Select") { selecting = true }
@@ -349,6 +359,19 @@ private struct LibraryTabs: View {
                 .disabled(selecting)
             }
         }
+    }
+
+    private func libraryTitle(archived: Bool, saved: Bool?) -> some View {
+        HStack(spacing: 7) {
+            Image("LibraryIcon").resizable().scaledToFit()
+                .frame(width: 28, height: 28).clipShape(RoundedRectangle(cornerRadius: 6))
+                .accessibilityHidden(true)
+            Text(archived ? "Archive" : (saved == true ? "Saved" : (saved == false ? "Inbox" : "Pelican Reader")))
+                .font(.title3.bold()).lineLimit(1)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 
     private func row(_ article: LibraryArticle) -> some View {

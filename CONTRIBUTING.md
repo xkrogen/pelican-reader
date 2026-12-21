@@ -26,7 +26,7 @@ If boot or XCTest initialization fails before any test starts, the runner can re
 - Add `-enable-test-fixtures` and `-library-test-id` followed by a fresh UUID as Debug launch arguments. Import a sample newsletter from Settings.
 - Choose **Simulate offline**, save a link in the message and confirm it waits for connectivity. Choose **Simulate reconnect** and verify that the copy downloads. This switch controls the app’s connection state only.
 - For a share test, run `python3 Scripts/fixture_server.py`, visit `http://127.0.0.1:8765/article` in the simulator’s Safari, share it to Pelican, then reopen the app.
-- The public OpenAI and GitHub media checks are opt-in. Set the test-runner environment variables `PELICAN_LIVE_GIT_JS_TEST`, `PELICAN_LIVE_ANIMATION_TEST` and `PELICAN_LIVE_VIDEO_TEST` to `1` for those checks. For the live New York Times sender favicon check, set `PELICAN_LIVE_FAVICON_TEST=1`. The private corpus test is also excluded by default. Never publish its inputs, screenshots or results.
+- The public OpenAI and GitHub media checks are opt-in. Set the test-runner environment variables `PELICAN_LIVE_GIT_JS_TEST`, `PELICAN_LIVE_ANIMATION_TEST` and `PELICAN_LIVE_VIDEO_TEST` to `1` for those checks. For live sender favicon checks against The New York Times, TLDR and The Code, set `PELICAN_LIVE_FAVICON_TEST=1`. The private corpus test is also excluded by default. Never publish its inputs, screenshots or results.
 
 When reporting a problem, include the iOS and Xcode versions, steps to reproduce, expected behavior and actual behavior. Use fictional data or public URLs with tracking and account parameters removed.
 

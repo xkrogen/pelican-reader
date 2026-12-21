@@ -4,9 +4,10 @@ import libxml2
 enum SenderFavicon {
     typealias PageHead = @Sendable (URL) async -> (url: URL, data: Data)?
 
-    private static let mailLabels: Set<String> = ["email", "emails", "mail", "newsletter", "newsletters"]
-    private static let publisherTLDs: Set<String> = ["com", "edu", "net", "org"]
-    private static let hostedSuffixes: Set<String> = [
+    private static let mailLabels: Set<String> = ["email", "emails", "mail", "news", "newsletter", "newsletters"]
+    private static let publisherTLDs: Set<String> = ["ai", "com", "edu", "net", "org"]
+    private static let sharedSuffixes: Set<String> = [
+        "com.ai", "net.ai", "org.ai", "off.ai", "gov.ai", "edu.ai",
         "amazonaws.com", "appspot.com", "azurewebsites.net", "blogspot.com", "blogspot.co.uk",
         "beehiiv.com", "cloudfront.net", "firebaseapp.com", "herokuapp.com", "list-manage.com",
         "myshopify.com", "substack.com", "tumblr.com", "weebly.com", "wixsite.com", "wordpress.com",
@@ -22,30 +23,40 @@ enum SenderFavicon {
         domain: String, pageHead: @escaping PageHead, download: @escaping NewsletterOfflineImages.Download
     ) async -> Data? {
         let homepages = homepages(for: domain)
-        guard !homepages.isEmpty else { return nil }
-        return await withTaskGroup(of: Data?.self) { group in
-            group.addTask {
-                var visitedPages = Set<URL>()
-                var attemptedIcons = Set<URL>()
-                for homepage in homepages {
-                    guard !Task.isCancelled else { return nil }
-                    guard visitedPages.insert(homepage).inserted else { continue }
-                    let head = await pageHead(homepage)
-                    let finalURL = head?.url ?? homepage
-                    visitedPages.insert(finalURL)
-                    var icons = head.map { declaredIcons(in: $0.data, relativeTo: $0.url) } ?? []
-                    if let root = iconURL("/favicon.ico", relativeTo: finalURL) { icons.append(root) }
-                    for icon in icons {
-                        guard !Task.isCancelled else { return nil }
-                        guard attemptedIcons.insert(icon).inserted else { continue }
-                        if let data = await download(icon)?.data, !Task.isCancelled,
-                           let favicon = SourceIcon.normalizedFavicon(data) { return favicon }
-                    }
-                }
-                return nil
+        let deadline = ContinuousClock.now + .seconds(8)
+        var visitedPages = Set<URL>()
+        var attemptedIcons = Set<URL>()
+        for homepage in homepages {
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return nil }
+            guard visitedPages.insert(homepage).inserted else { continue }
+            // A sender's bare domain may accept mail but never answer HTTPS.
+            // Leave time for the next host, including its redirects and icon.
+            let limit = homepage == homepages.last ? deadline : min(deadline, .now + .seconds(3))
+            let head = await before(limit) { await pageHead(homepage) }
+            let finalURL = head?.url ?? homepage
+            // A redirect to the final fallback host consumes that candidate.
+            // Give its icon the remaining budget even if the redirect was slow.
+            let iconLimit = finalURL.host == homepages.last?.host ? deadline : limit
+            visitedPages.insert(finalURL)
+            var icons = head.map { declaredIcons(in: $0.data, relativeTo: $0.url) } ?? []
+            if let root = iconURL("/favicon.ico", relativeTo: finalURL) { icons.append(root) }
+            for icon in icons {
+                guard !Task.isCancelled, ContinuousClock.now < iconLimit else { break }
+                guard attemptedIcons.insert(icon).inserted else { continue }
+                if let data = await before(iconLimit, { await download(icon)?.data }), !Task.isCancelled,
+                   let favicon = SourceIcon.normalizedFavicon(data) { return favicon }
             }
+        }
+        return nil
+    }
+
+    private static func before<T: Sendable>(
+        _ deadline: ContinuousClock.Instant, _ request: @escaping @Sendable () async -> T?
+    ) async -> T? {
+        await withTaskGroup(of: T?.self) { group in
+            group.addTask { await request() }
             group.addTask {
-                try? await Task.sleep(for: .seconds(8))
+                try? await Task.sleep(until: deadline, clock: .continuous)
                 return nil
             }
             let result = await group.next() ?? nil
@@ -62,13 +73,20 @@ enum SenderFavicon {
         }
         guard let exact = homepage(host) else { return [] }
         let labels = host.split(separator: ".")
+        guard let last = labels.last else { return [] }
+        let commonTLD = publisherTLDs.contains(String(last))
+        let uk = labels.suffix(2).elementsEqual(["co", "uk"])
+        if (labels.count == 2 && commonTLD) || (labels.count == 3 && uk) {
+            guard let www = homepage("www." + host) else { return [exact] }
+            return [exact, www]
+        }
         // Strip one familiar mail-only label on common publisher domains.
-        guard let first = labels.first, let last = labels.last, mailLabels.contains(String(first)) else { return [exact] }
-        let hasPublisherTLD = labels.count == 3 && publisherTLDs.contains(String(last))
-        let hasUKPublisherSuffix = labels.count == 4 && labels.suffix(2).elementsEqual(["co", "uk"])
+        guard let first = labels.first, mailLabels.contains(String(first)) else { return [exact] }
+        let hasPublisherTLD = labels.count == 3 && commonTLD
+        let hasUKPublisherSuffix = labels.count == 4 && uk
         guard hasPublisherTLD || hasUKPublisherSuffix else { return [exact] }
         let publisher = labels.dropFirst().joined(separator: ".")
-        guard !hostedSuffixes.contains(publisher) else { return [exact] }
+        guard !sharedSuffixes.contains(publisher) else { return [exact] }
         return [exact] + [publisher, "www." + publisher].compactMap(homepage)
     }
 

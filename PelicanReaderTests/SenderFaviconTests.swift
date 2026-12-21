@@ -11,7 +11,13 @@ final class SenderFaviconTests: XCTestCase {
         XCTAssertEqual(SenderFavicon.homepages(for: "email.example.co.uk").map(\.absoluteString), [
             "https://email.example.co.uk/", "https://example.co.uk/", "https://www.example.co.uk/"
         ])
-        for host in ["press.example.com", "email.co.uk", "mail.github.io", "newsletter.blogspot.com", "mail.substack.com"] {
+        XCTAssertEqual(SenderFavicon.homepages(for: "email.co.uk").map(\.absoluteString), [
+            "https://email.co.uk/", "https://www.email.co.uk/"
+        ])
+        XCTAssertEqual(SenderFavicon.homepages(for: "news.example.ai").map(\.absoluteString), [
+            "https://news.example.ai/", "https://example.ai/", "https://www.example.ai/"
+        ])
+        for host in ["press.example.com", "news.com.ai", "news.org.ai", "mail.github.io", "newsletter.blogspot.com", "mail.substack.com"] {
             XCTAssertEqual(SenderFavicon.homepages(for: host).map(\.absoluteString), ["https://\(host)/"])
         }
         for address in ["reader@example.com", "example.com:443", "example.com/news", "example.com?recipient=1", "127.0.0.1"] {
@@ -68,16 +74,56 @@ final class SenderFaviconTests: XCTestCase {
     }
 
     @MainActor
-    func testLiveNewYorkTimesSenderFavicon() async throws {
+    func testStalledBareDomainLeavesTimeForWWWRedirect() async throws {
+        let publisher = try XCTUnwrap(URL(string: "https://publisher.example.org/"))
+        let html = "<html><head><link rel='icon' href='/icon.png'></head></html>"
+        let fixture = Fixture(
+            pages: ["https://www.example.com/": (publisher, Data(html.utf8))],
+            images: ["https://publisher.example.org/icon.png": try png(width: 48, height: 48)]
+        )
+        let result = await SenderFavicon.fetch(domain: "example.com", pageHead: { page in
+            if page.host == "example.com" {
+                try? await Task.sleep(for: .seconds(30))
+                return nil
+            }
+            return await fixture.page(page)
+        }, download: { await fixture.image($0) })
+        XCTAssertNotNil(result)
+        let requests = await fixture.requests
+        XCTAssertEqual(requests, ["https://www.example.com/", "https://publisher.example.org/icon.png"])
+    }
+
+    @MainActor
+    func testRedirectToFinalHostKeepsRemainingIconBudget() async throws {
+        let publisher = try XCTUnwrap(URL(string: "https://www.example.com/"))
+        let png = try png(width: 32, height: 32)
+        let result = await SenderFavicon.fetch(domain: "example.com", pageHead: { _ in
+            try? await Task.sleep(for: .seconds(1))
+            return (publisher, Data("<html><head></head></html>".utf8))
+        }, download: { url in
+            guard url.host == publisher.host else { return nil }
+            try? await Task.sleep(for: .milliseconds(2400))
+            return OfflinePageResource(data: png, mimeType: "image/png")
+        })
+        XCTAssertNotNil(result)
+    }
+
+    @MainActor
+    func testLivePublisherFavicons() async throws {
         guard ProcessInfo.processInfo.environment["PELICAN_LIVE_FAVICON_TEST"] == "1" else {
-            throw XCTSkip("Set PELICAN_LIVE_FAVICON_TEST=1 for the public New York Times favicon check.")
+            throw XCTSkip("Set PELICAN_LIVE_FAVICON_TEST=1 for live publisher favicon checks.")
         }
-        let icon = await SenderFavicon.fetch(domain: "email.nytimes.com")
-        let image = try XCTUnwrap(icon.flatMap { UIImage(data: $0) })
-        let attachment = XCTAttachment(image: image)
-        attachment.name = "NYT sender favicon"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        for domain in ["email.nytimes.com", "tldrnewsletter.com", "news.codenewsletter.ai"] {
+            let icon = await SenderFavicon.fetch(domain: domain)
+            guard let image = icon.flatMap({ UIImage(data: $0) }) else {
+                XCTFail("No favicon from \(domain)")
+                continue
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = domain
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
     }
 
     @MainActor
