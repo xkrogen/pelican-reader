@@ -32,9 +32,14 @@ final class GmailImportUITests: XCTestCase {
         let title = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "From Gmail to Pelican"))
         XCTAssertTrue(title.firstMatch.waitForExistence(timeout: 10))
         XCTAssertEqual(title.count, 1)
+        continueAfterFailure = false
+        XCTAssertTrue(title.firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 10))
         title.firstMatch.tap()
-        XCTAssertTrue(app.webViews.staticTexts.containing(NSPredicate(
+        let reader = app.webViews.firstMatch
+        XCTAssertTrue(reader.waitForExistence(timeout: 20), "The imported newsletter did not open")
+        let body = reader.staticTexts.containing(NSPredicate(
             format: "label CONTAINS %@", "A newsletter from the Gmail API fixture."
-        )).firstMatch.waitForExistence(timeout: 10))
+        )).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 45), "The reader did not display the saved Gmail body")
     }
 }

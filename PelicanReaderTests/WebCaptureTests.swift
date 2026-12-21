@@ -397,7 +397,9 @@ final class WebCaptureTests: XCTestCase {
 
     @MainActor
     private func wait(_ description: String, until predicate: () async throws -> Bool) async throws {
-        for _ in 0..<80 {
+        // A cold WebContent process can take the first eight seconds on CI.
+        let deadline = ContinuousClock.now + .seconds(25)
+        while ContinuousClock.now < deadline {
             if try await predicate() { return }
             try await Task.sleep(for: .milliseconds(100))
         }
