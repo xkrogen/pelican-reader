@@ -248,11 +248,7 @@ final class PelicanReaderUITests: XCTestCase {
         app.launch()
 
         XCTAssertTrue(app.staticTexts["Room for a good read"].waitForExistence(timeout: 10))
-        app.tabBars.buttons["Settings"].tap()
-        let importButton = app.buttons["Import sample newsletter"]
-        if !importButton.isHittable { app.swipeUp() }
-        XCTAssertTrue(importButton.waitForExistence(timeout: 5))
-        importButton.tap()
+        importNewsletter(in: app)
 
         let newsletter = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Pelican Post")).firstMatch
         XCTAssertTrue(newsletter.waitForExistence(timeout: 5))
@@ -293,18 +289,23 @@ final class PelicanReaderUITests: XCTestCase {
     }
 
     private func importNewsletter(in app: XCUIApplication) {
+        fixtureButton("Import sample newsletter", in: app).tap()
+    }
+
+    private func fixtureButton(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
         app.tabBars.buttons["Settings"].tap()
-        let importButton = app.buttons["Import sample newsletter"]
-        if !importButton.isHittable { app.swipeUp() }
-        XCTAssertTrue(importButton.waitForExistence(timeout: 5))
-        importButton.tap()
+        let button = app.buttons[identifier]
+        // Settings uses a lazy list. One swipe may not reach the fixtures.
+        for _ in 0..<3 {
+            if button.exists && button.isHittable { return button }
+            app.swipeUp()
+        }
+        XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        return button
     }
 
     private func setSimulatedOffline(_ offline: Bool, in app: XCUIApplication) {
-        app.tabBars.buttons["Settings"].tap()
-        let control = app.buttons["simulate-connection"]
-        if !control.isHittable { app.swipeUp() }
-        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        let control = fixtureButton("simulate-connection", in: app)
         XCTAssertEqual(control.label, offline ? "Simulate offline" : "Simulate reconnect")
         control.tap()
         XCTAssertEqual(control.label, offline ? "Simulate reconnect" : "Simulate offline")

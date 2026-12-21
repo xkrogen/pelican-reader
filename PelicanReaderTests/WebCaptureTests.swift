@@ -39,6 +39,11 @@ final class WebCaptureTests: XCTestCase {
         let base = try await fixtureBase()
         let browser = CaptureBrowser(dataStore: .nonPersistent())
         browser.webView.frame.size = CGSize(width: 393, height: 852)
+        // Run the JavaScript redirect in a visible browser, as in the app.
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first)
+        window.addSubview(browser.webView)
+        defer { browser.webView.removeFromSuperview() }
         browser.navigate(to: base.appendingPathComponent("start"))
         try await wait("the server and client redirects") {
             !browser.isLoading && browser.currentURL?.path() == "/article"
