@@ -6,6 +6,7 @@ import UIKit
 final class GmailNewsletterService {
     private let authorization: any GmailAuthorization
     private let client: GmailNewsletterClient
+    private let defaults: UserDefaults
     private struct CredentialRequest {
         let id = UUID()
         let task: Task<GmailCredentials?, Error>
@@ -21,13 +22,24 @@ final class GmailNewsletterService {
     var isConfigured: Bool { authorization.isConfigured }
     var isRefreshing: Bool { refreshID != nil }
 
+    func lastSuccessfulFetch(label: String) -> Date? {
+        guard let account else { return nil }
+        return defaults.object(forKey: fetchKey(accountID: account.id, label: label)) as? Date
+    }
+
+    private func fetchKey(accountID: String, label: String) -> String {
+        let identity = [accountID, label].map { Data($0.utf8).base64EncodedString() }.joined(separator: ".")
+        return "gmail.lastSuccessfulFetch." + identity
+    }
+
     convenience init() {
         self.init(authorization: GoogleGmailAuthorization(), client: GmailNewsletterClient())
     }
 
-    init(authorization: any GmailAuthorization, client: GmailNewsletterClient) {
+    init(authorization: any GmailAuthorization, client: GmailNewsletterClient, defaults: UserDefaults = .standard) {
         self.authorization = authorization
         self.client = client
+        self.defaults = defaults
         hasStoredSession = authorization.hasStoredSession
     }
 
@@ -104,6 +116,7 @@ final class GmailNewsletterService {
             if result.unavailable > 0 {
                 statusMessage = "\(saved) Could not download \(result.unavailable)."
             } else {
+                defaults.set(Date(), forKey: fetchKey(accountID: credentials.account.id, label: label))
                 statusMessage = result.imported == 0 ? "Gmail is up to date." : saved
             }
         } catch {

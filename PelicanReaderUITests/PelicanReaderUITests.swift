@@ -55,7 +55,6 @@ final class PelicanReaderUITests: XCTestCase {
         XCTAssertTrue(article.waitForExistence(timeout: 5))
         app.buttons["Select"].tap()
         article.tap()
-        app.buttons["Actions"].tap()
         app.buttons["Move to Saved"].tap()
         app.buttons["Done"].tap()
         XCTAssertFalse(article.waitForExistence(timeout: 2))
@@ -80,8 +79,13 @@ final class PelicanReaderUITests: XCTestCase {
         first.tap()
         second.tap()
         XCTAssertTrue(app.staticTexts["2 selected"].exists)
-        app.buttons["Actions"].tap()
-        app.buttons["Mark read"].tap()
+        let markRead = app.buttons["Mark read"]
+        markRead.press(forDuration: 0.7)
+        let tip = app.staticTexts["Mark read"]
+        XCTAssertTrue(tip.waitForExistence(timeout: 3))
+        XCTAssertTrue(tip.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(first.label.contains("Unread"))
+        markRead.tap()
         XCTAssertFalse(first.label.contains("Unread"))
         XCTAssertFalse(second.label.contains("Unread"))
         app.buttons["Done"].tap()

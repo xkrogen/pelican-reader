@@ -46,10 +46,54 @@ final class SenderFaviconTests: XCTestCase {
         let data = try XCTUnwrap(result)
         let image = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
         let frame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(image, 0, nil))
-        XCTAssertEqual(frame.width, 64)
-        XCTAssertEqual(frame.height, 64)
+        XCTAssertEqual(frame.width, 84)
+        XCTAssertEqual(frame.height, 84)
         let requests = await fixture.requests
         XCTAssertEqual(requests, ["https://example.com/", iconURL])
+    }
+
+    @MainActor
+    func testRanksAllDeclarationsAndUsesDecodedResolution() async throws {
+        let page = try XCTUnwrap(URL(string: "https://example.com/"))
+        let html = """
+        <html><head>
+          <link rel="icon" href="/small.png" sizes="16x16">
+          <link rel="icon" href="/medium.png" sizes="32x32">
+          <link rel="icon" href="/misleading.png" sizes="256x256">
+          <link rel="icon" href="/large.png" sizes="64x64">
+        </head></html>
+        """
+        let fixture = Fixture(pages: [page.absoluteString: (page, Data(html.utf8))], images: [
+            "https://example.com/small.png": try png(width: 16, height: 16),
+            "https://example.com/medium.png": try png(width: 32, height: 32),
+            "https://example.com/misleading.png": try png(width: 16, height: 16),
+            "https://example.com/large.png": try png(width: 96, height: 96)
+        ])
+        let result = await SenderFavicon.fetch(domain: "example.com", pageHead: { await fixture.page($0) },
+                                               download: { await fixture.image($0) })
+        XCTAssertEqual(SourceIcon.faviconResolution(try XCTUnwrap(result)), 84)
+        let requests = await fixture.requests
+        XCTAssertEqual(requests, [page.absoluteString, "https://example.com/misleading.png", "https://example.com/large.png"])
+    }
+
+    @MainActor
+    func testICOUsesHighestResolutionFrame() throws {
+        let frames = try [16, 64, 96].map { (size: $0, png: try png(width: $0, height: $0)) }
+        var ico = Data([0, 0, 1, 0, UInt8(frames.count), 0])
+        var offset = 6 + frames.count * 16
+        for frame in frames {
+            ico.append(contentsOf: [UInt8(frame.size), UInt8(frame.size), 0, 0, 1, 0, 32, 0])
+            for value in [frame.png.count, offset] {
+                var littleEndian = UInt32(value).littleEndian
+                withUnsafeBytes(of: &littleEndian) { ico.append(contentsOf: $0) }
+            }
+            offset += frame.png.count
+        }
+        for frame in frames { ico.append(frame.png) }
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(ico as CFData, nil))
+        XCTAssertEqual(CGImageSourceGetCount(source), 3)
+        let normalized = try XCTUnwrap(SourceIcon.normalizedFavicon(ico))
+        XCTAssertEqual(SourceIcon.faviconResolution(normalized), 84)
     }
 
     @MainActor
@@ -65,11 +109,11 @@ final class SenderFaviconTests: XCTestCase {
         )
         let icon = await SenderFavicon.fetch(domain: "email.example.com", pageHead: { await fixture.page($0) },
                                              download: { await fixture.image($0) })
-        XCTAssertNotNil(icon)
+        XCTAssertEqual(SourceIcon.faviconResolution(try XCTUnwrap(icon)), 32)
         let requests = await fixture.requests
         XCTAssertEqual(requests, [
             "https://email.example.com/", "https://email.example.com/favicon.ico", "https://example.com/",
-            "https://www.example.com/banner.png", "https://www.example.com/favicon.ico"
+            "https://www.example.com/banner.png", "https://www.example.com/favicon.ico", "https://www.example.com/"
         ])
     }
 
@@ -90,7 +134,8 @@ final class SenderFaviconTests: XCTestCase {
         }, download: { await fixture.image($0) })
         XCTAssertNotNil(result)
         let requests = await fixture.requests
-        XCTAssertEqual(requests, ["https://www.example.com/", "https://publisher.example.org/icon.png"])
+        XCTAssertEqual(requests, ["https://www.example.com/", "https://publisher.example.org/icon.png",
+                                  "https://publisher.example.org/favicon.ico"])
     }
 
     @MainActor
@@ -124,6 +169,20 @@ final class SenderFaviconTests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
         }
+    }
+
+    @MainActor
+    func testLiveParentDataFaviconResolution() async throws {
+        guard ProcessInfo.processInfo.environment["PELICAN_LIVE_FAVICON_TEST"] == "1" else {
+            throw XCTSkip("Set PELICAN_LIVE_FAVICON_TEST=1 for live publisher favicon checks.")
+        }
+        let result = await SenderFavicon.fetch(domain: "email.parentdata.org")
+        let icon = try XCTUnwrap(result)
+        XCTAssertEqual(SourceIcon.faviconResolution(icon), 84)
+        let attachment = XCTAttachment(image: try XCTUnwrap(UIImage(data: icon)))
+        attachment.name = "ParentData sender favicon"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     @MainActor

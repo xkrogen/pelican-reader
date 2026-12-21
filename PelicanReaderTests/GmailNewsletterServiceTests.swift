@@ -5,6 +5,28 @@ import UIKit
 
 @MainActor
 struct GmailNewsletterServiceTests {
+    @Test func successfulFetchTimeIsScopedAndSurvivesRestart() async throws {
+        let suite = "GmailNewsletterServiceTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let auth = TestGmailAuthorization(accountID: "timestamp-account")
+        let client = GmailNewsletterClient(execute: newsletterPollResponse)
+        let service = GmailNewsletterService(authorization: auth, client: client, defaults: defaults)
+        await service.refresh(label: "newsletters", shouldImport: { _ in false }, save: { _ in })
+        let date = try #require(service.lastSuccessfulFetch(label: "newsletters"))
+        #expect(service.lastSuccessfulFetch(label: "other") == nil)
+        auth.credentialError = URLError(.notConnectedToInternet)
+        await service.refresh(label: "newsletters", shouldImport: { _ in false }, save: { _ in })
+        #expect(service.lastSuccessfulFetch(label: "newsletters") == date)
+        auth.credentialError = nil
+        let restarted = GmailNewsletterService(authorization: auth, client: client, defaults: defaults)
+        await restarted.refresh(label: "other", shouldImport: { _ in false }, save: { _ in })
+        #expect(restarted.lastSuccessfulFetch(label: "newsletters") == date)
+        let other = GmailNewsletterService(authorization: TestGmailAuthorization(accountID: "other-account"), client: client, defaults: defaults)
+        await other.refresh(label: "other", shouldImport: { _ in false }, save: { _ in })
+        #expect(other.lastSuccessfulFetch(label: "newsletters") == nil)
+    }
+
     @Test func restoresSessionAndUsesRefreshedBearerToken() async throws {
         let auth = TestGmailAuthorization(accountID: "one", token: "refreshed")
         let service = GmailNewsletterService(authorization: auth, client: GmailNewsletterClient { request in

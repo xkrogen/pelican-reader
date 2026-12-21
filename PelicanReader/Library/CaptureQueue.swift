@@ -85,7 +85,7 @@ final class CaptureQueue {
             startWorker(in: store)
         }
         guard networkAvailable, !pending.isEmpty else { return }
-        let fetch = self.fetch ?? Self.makeFetch()
+        let fetch = self.fetch ?? Self.makeFetch(publishers: store.publisherLogins)
         while networkAvailable, !Task.isCancelled, !pending.isEmpty {
             let request = pending.removeFirst()
             let id = request.id
@@ -128,24 +128,24 @@ final class CaptureQueue {
         return article
     }
 
-    private static func makeFetch() -> Fetch {
+    private static func makeFetch(publishers: [PublisherLogin]) -> Fetch {
         let browser = CaptureBrowser()
         // An offscreen web view still needs a phone viewport for responsive image selection.
         browser.webView.frame.size = CGSize(width: 393, height: 852)
-        return { url in try await capture(url, in: browser) }
+        return { url in try await capture(url, in: browser, publishers: publishers) }
     }
 
-    private static func capture(_ url: URL, in browser: CaptureBrowser) async throws -> PageSnapshot {
-        browser.navigate(to: url)
+    private static func capture(_ url: URL, in browser: CaptureBrowser, publishers: [PublisherLogin]) async throws -> PageSnapshot {
+        browser.navigate(to: url, readerPublishers: publishers)
         defer { browser.webView.stopLoading() }
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(15)
         var settledAt: ContinuousClock.Instant?
         while clock.now < deadline {
-            if let message = browser.errorMessage { throw FetchError.unavailable(message) }
             if browser.isLoading {
                 settledAt = nil
             } else {
+                if let message = browser.errorMessage { throw FetchError.unavailable(message) }
                 if settledAt == nil { settledAt = clock.now }
                 if let settledAt, settledAt.duration(to: clock.now) >= .milliseconds(350) {
                     return try await browser.takeSnapshot(warmupLazyMedia: true)

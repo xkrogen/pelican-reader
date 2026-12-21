@@ -26,7 +26,7 @@ Pelican keeps a reading list and a cache of downloaded pages on your device. It 
 
 1. Share a page to **Pelican Reader** from Safari, or tap **+** and paste a URL. You can queue links while offline.
 2. Open Pelican while connected. Once the download finishes, look for **Available offline** before you disconnect.
-3. Read the saved page. Tap a link to see its title and address, then **Save**, **Open** or **Share** it. Scroll back up to reveal the reader controls.
+3. Read the saved page. Tap a link to see its address and available title. Swipe up for a live preview or choose **Save**, **Open**, **Copy** or **Share**. Hold an action icon to see its name. Scroll back up to reveal the reader controls.
 
 Filter the library by age, read status and source. Source counts update as you narrow the list. Keep newsletters and links together or split them into **Inbox** and **Saved**.
 
@@ -46,9 +46,9 @@ Choose the **PelicanReader** scheme, select an iPhone simulator and press **⌘R
 
 ## Sign-ins and privacy
 
-- **Publishers** — Use **Settings → Add Login** to sign in directly on a site you subscribe to. The live browser and capture worker share that session. Saved pages open in an isolated reader. An expired session may require a fresh login.
-- **Newsletters** — Optional Gmail integration uses your own iOS OAuth client. It requests read-only Gmail access and imports the last seven days from a label you choose. The newsletter image setting also controls fetching favicons from sender websites. Cached icons remain available offline.
-- **Network activity** — Capturing content contacts its hosts. A remote image URL may identify its recipient. Tapping a link while online can contact the destination for its title before you choose an action.
+- **Publishers** — Use **Settings → Add Login** to sign in directly on a site you subscribe to. Live previews, the browser and offline downloads share that session. A question mark means Pelican can’t verify your login. Saved pages open in an isolated reader. An expired session may require a fresh login.
+- **Newsletters** — Optional Gmail integration uses your own iOS OAuth client. It requests read-only Gmail access and imports the last seven days from a label you choose. Settings shows the last successful fetch for that label. Tap the circular arrows to refresh. The newsletter image setting also controls fetching favicons from sender websites. Cached icons remain available offline.
+- **Network activity** — Capturing content contacts its hosts. A remote image URL may identify its recipient. Tapping a link while online can contact redirect services and the destination for its title before you choose an action. A newsletter service may count this as a click.
 - **Storage** — The default cache limit is 1 GB. Export a library backup from Settings to keep links, titles, read state and newsletter identifiers. Backups exclude downloaded content and login sessions. Keep exports private.
 
 ## What to expect

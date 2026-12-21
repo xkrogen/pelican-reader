@@ -29,6 +29,7 @@ private struct LibraryTabs: View {
     @State private var filters = LibraryFilters()
     @State private var selecting = false
     @State private var selected: Set<UUID> = []
+    @State private var choosingOriginal = false
     @State private var confirmingBulkDelete = false
 
     let store: LibraryStore
@@ -252,7 +253,13 @@ private struct LibraryTabs: View {
                 } description: {
                     if filters.read != .all || filters.age != .all || !filters.sources.isEmpty { Text("Try changing your filters.") }
                     else if archived { Text("Archived articles appear here.") }
-                    else if saved == false { Text("Connect Gmail in Settings to receive newsletters here.") }
+                    else if saved == false {
+                        if gmail.hasStoredSession || gmail.account != nil {
+                            Text("You’re all caught up. New newsletters from your Gmail label will appear here.")
+                        } else {
+                            Text("Connect Gmail in Settings to receive newsletters here.")
+                        }
+                    }
                     else { Text("Paste a link or share one from Safari to save it for later.") }
                 }
                 .listRowBackground(Color.clear)
@@ -276,32 +283,16 @@ private struct LibraryTabs: View {
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, alignment: .trailing) {
             if selecting {
-                HStack {
-                    Text("\(selected.count) selected").font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Button { selected.formUnion(entries.map(\.id)) } label: { Image(systemName: "checkmark.circle") }
-                        .accessibilityLabel("Select all")
-                    if !archived {
-                        Button {
-                            let items = store.articles.filter { selected.contains($0.id) && !$0.isArchived }
-                            for item in items { toggleArchive(item) }
-                            selected.removeAll()
-                        } label: { Image(systemName: "archivebox") }
-                        .accessibilityLabel("Archive selected")
-                        .disabled(selected.isEmpty)
-                    }
-                    Menu { bulkMenu } label: { Label("Actions", systemImage: "ellipsis.circle") }
-                        .disabled(selected.isEmpty)
-                    Button("Done") { selecting = false; selected.removeAll() }
-                }
-                .padding(14).libraryGlass(Capsule()).padding()
+                bulkControls(archived: archived)
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, 8)
             } else if !archived {
                 Button { addingLink = true } label: {
                     Image(systemName: "plus").font(.title2.weight(.semibold))
                         .frame(width: 56, height: 56).libraryGlass(Circle())
                         .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
                 }
-                .accessibilityLabel("Add link").padding(.trailing, 20).padding(.vertical, 12)
+                .accessibilityLabel("Add link").actionHint("Add link").padding(.trailing, 20).padding(.vertical, 12)
             }
         }
         .refreshable {
@@ -320,43 +311,62 @@ private struct LibraryTabs: View {
                     libraryTitle(archived: archived, saved: saved)
                 }
             }
-            if !selecting && !entries.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Select") { selecting = true }
+            if selecting {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    let all = !entries.isEmpty && selected.count == entries.count
+                    Button {
+                        if all { selected.removeAll() } else { selected.formUnion(entries.map(\.id)) }
+                    } label: {
+                        Image(systemName: all ? "checkmark.circle.fill" : "checkmark.circle")
+                    }
+                    .accessibilityLabel(all ? "Deselect all" : "Select all")
+                    .actionHint(all ? "Deselect all" : "Select all")
+                    .disabled(entries.isEmpty)
+                    Button {
+                        selecting = false
+                        selected.removeAll()
+                    } label: { Image(systemName: "xmark") }
+                    .accessibilityLabel("Done").actionHint("Done")
                 }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker("Reading status", selection: $filters.read) {
-                        ForEach(LibraryFilters.Read.allCases, id: \.self) { value in
-                            Text("\(value.rawValue) (\(filters.readCount(value, items: items, now: now)))").tag(value)
-                        }
+            } else {
+                if !entries.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Select") { selecting = true }
                     }
-                    .pickerStyle(.inline)
-                    Picker("Age", selection: $filters.age) {
-                        ForEach(LibraryFilters.Age.allCases, id: \.self) { value in
-                            Text("\(value.rawValue) (\(filters.ageCount(value, items: items, now: now)))").tag(value)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    Menu("Sources") {
-                        Button("All sources (\(availableSources.reduce(0) { $0 + $1.count }))") { filters.sources.removeAll() }
-                        ForEach(availableSources, id: \.source) { entry in
-                            Button {
-                                if filters.sources.contains(entry.source) { filters.sources.remove(entry.source) }
-                                else { filters.sources.insert(entry.source) }
-                            } label: {
-                                if filters.sources.contains(entry.source) {
-                                    Label("\(entry.source) (\(entry.count))", systemImage: "checkmark")
-                                } else { Text("\(entry.source) (\(entry.count))") }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("Reading status", selection: $filters.read) {
+                            ForEach(LibraryFilters.Read.allCases, id: \.self) { value in
+                                Text("\(value.rawValue) (\(filters.readCount(value, items: items, now: now)))").tag(value)
                             }
-                            .menuActionDismissBehavior(.disabled)
                         }
-                    }
+                        .pickerStyle(.inline)
+                        Picker("Age", selection: $filters.age) {
+                            ForEach(LibraryFilters.Age.allCases, id: \.self) { value in
+                                Text("\(value.rawValue) (\(filters.ageCount(value, items: items, now: now)))").tag(value)
+                            }
+                        }
+                        .pickerStyle(.inline)
+                        Menu("Sources") {
+                            Button("All sources (\(availableSources.reduce(0) { $0 + $1.count }))") { filters.sources.removeAll() }
+                            ForEach(availableSources, id: \.source) { entry in
+                                Button {
+                                    if filters.sources.contains(entry.source) { filters.sources.remove(entry.source) }
+                                    else { filters.sources.insert(entry.source) }
+                                } label: {
+                                    if filters.sources.contains(entry.source) {
+                                        Label("\(entry.source) (\(entry.count))", systemImage: "checkmark")
+                                    } else { Text("\(entry.source) (\(entry.count))") }
+                                }
+                                .menuActionDismissBehavior(.disabled)
+                            }
+                        }
 
-                } label: { Image(systemName: filters.read != .all || filters.age != .all || !filters.sources.isEmpty ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
-                .accessibilityLabel("Filter articles")
-                .disabled(selecting)
+                    } label: { Image(systemName: filters.read != .all || filters.age != .all || !filters.sources.isEmpty ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
+                    .accessibilityLabel("Filter articles")
+                    .actionHint("Filter articles")
+                }
             }
         }
     }
@@ -366,7 +376,7 @@ private struct LibraryTabs: View {
             Image("LibraryIcon").resizable().scaledToFit()
                 .frame(width: 28, height: 28).clipShape(RoundedRectangle(cornerRadius: 6))
                 .accessibilityHidden(true)
-            Text(archived ? "Archive" : (saved == true ? "Saved" : (saved == false ? "Inbox" : "Pelican Reader")))
+            Text(selecting ? "\(selected.count) selected" : archived ? "Archive" : (saved == true ? "Saved" : (saved == false ? "Inbox" : "Pelican Reader")))
                 .font(.title3.bold()).lineLimit(1)
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -447,38 +457,69 @@ private struct LibraryTabs: View {
         Button("Delete", systemImage: "trash", role: .destructive) { stopCopy(article); perform { try store.delete(article.id) } }
     }
 
-    private var bulkMenu: some View {
+    @ViewBuilder
+    private func bulkControls(archived: Bool) -> some View {
         let items = store.articles.filter { selected.contains($0.id) }
         let originals = items.filter { $0.newsletterID == nil }
-        return Group {
-            if items.contains(where: { !$0.isRead }) {
-                Button("Mark read", systemImage: "envelope.open") { for item in items where !item.isRead { perform { try store.toggleRead(item.id) } } }
-            }
-            if items.contains(where: \.isRead) {
-                Button("Mark unread", systemImage: "envelope.badge") { for item in items where item.isRead { perform { try store.toggleRead(item.id) } } }
-            }
-            if items.contains(where: \.isArchived) {
-                Button("Unarchive", systemImage: "tray.and.arrow.up") { for item in items where item.isArchived { toggleArchive(item) } }
-            }
-            if items.contains(where: { !$0.isSaved }) {
-                Button("Move to Saved", systemImage: "bookmark") { for item in items where !item.isSaved { perform { try store.moveToSaved(item.id) } } }
-            }
-            if items.contains(where: { !store.isCached($0.id) }) {
-                Button("Fetch offline copies", systemImage: "arrow.down.circle") { for item in items where !store.isCached(item.id) { fetchCopy(item) } }
-            }
-            Button("Refetch offline copies", systemImage: "arrow.clockwise") { for item in items { fetchCopy(item) } }
-            if items.contains(where: { store.isCached($0.id) }) {
-                Button("Clear offline copies", systemImage: "externaldrive.badge.minus") { for item in items where store.isCached(item.id) { clearCopy(item) } }
-            }
-            if !originals.isEmpty {
-                Button("Copy URLs", systemImage: "doc.on.doc") { UIPasteboard.general.string = originals.map { $0.sourceURL.absoluteString }.joined(separator: "\n") }
-                Menu("Open original", systemImage: "safari") {
-                    ForEach(originals) { item in
-                        Button(item.displayTitle) { browser = BrowserRequest(url: item.sourceURL, articleID: item.id) }
+        if !items.isEmpty {
+            VStack(spacing: 2) {
+                HStack(spacing: 5) {
+                    if items.contains(where: { !$0.isRead }) {
+                        ActionIcon(title: "Mark read", symbol: "envelope.open") {
+                            for item in items where !item.isRead { perform { try store.toggleRead(item.id) } }
+                        }
+                    }
+                    if items.contains(where: \.isRead) {
+                        ActionIcon(title: "Mark unread", symbol: "envelope.badge") {
+                            for item in items where item.isRead { perform { try store.toggleRead(item.id) } }
+                        }
+                    }
+                    if items.contains(where: { !$0.isSaved }) {
+                        ActionIcon(title: "Move to Saved", symbol: "bookmark") {
+                            for item in items where !item.isSaved { perform { try store.moveToSaved(item.id) } }
+                        }
+                    }
+                    ActionIcon(title: archived ? "Unarchive" : "Archive selected",
+                               symbol: archived ? "tray.and.arrow.up" : "archivebox") {
+                        for item in items { toggleArchive(item) }
+                        selected.removeAll()
+                    }
+                    ActionIcon(title: "Delete", symbol: "trash") { confirmingBulkDelete = true }
+                        .foregroundStyle(.red)
+                }
+                HStack(spacing: 5) {
+                    if items.contains(where: { !store.isCached($0.id) }) {
+                        ActionIcon(title: "Fetch offline copies", symbol: "arrow.down.circle") {
+                            for item in items where !store.isCached(item.id) { fetchCopy(item) }
+                        }
+                    }
+                    ActionIcon(title: "Refetch offline copies", symbol: "arrow.clockwise") {
+                        for item in items { fetchCopy(item) }
+                    }
+                    if items.contains(where: { store.isCached($0.id) }) {
+                        ActionIcon(title: "Clear offline copies", symbol: "externaldrive.badge.minus") {
+                            for item in items where store.isCached(item.id) { clearCopy(item) }
+                        }
+                    }
+                    if !originals.isEmpty {
+                        ActionIcon(title: "Copy URLs", symbol: "doc.on.doc") {
+                            UIPasteboard.general.string = originals.map { $0.sourceURL.absoluteString }.joined(separator: "\n")
+                        }
+                        ActionIcon(title: "Open original", symbol: "safari") {
+                            if let only = originals.first, originals.count == 1 {
+                                browser = BrowserRequest(url: only.sourceURL, articleID: only.id)
+                            } else { choosingOriginal = true }
+                        }
+                        .confirmationDialog("Open original", isPresented: $choosingOriginal) {
+                            ForEach(originals) { item in
+                                Button(item.displayTitle) { browser = BrowserRequest(url: item.sourceURL, articleID: item.id) }
+                            }
+                        }
                     }
                 }
             }
-            Button("Delete", systemImage: "trash", role: .destructive) { confirmingBulkDelete = true }
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .libraryGlass(RoundedRectangle(cornerRadius: 28, style: .continuous))
         }
     }
 
@@ -491,7 +532,7 @@ private struct LibraryTabs: View {
                 ))
                 .accessibilityIdentifier("split-inbox")
             }
-            PublisherWebsitesSection(store: store) { url in
+            PublisherWebsitesSection(store: store, refreshToken: browser != nil || addingPublisher) { url in
                 browser = BrowserRequest(url: url)
             } addLogin: {
                 addingPublisher = true

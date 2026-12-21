@@ -26,6 +26,25 @@ final class LinkPreviewTests: XCTestCase {
                        "https://news.example.org/story?id=a%2Bb&id=4")
     }
 
+    func testOnlyTappedArticleRoutesCanResolveOpaqueRedirects() {
+        let key = String(repeating: "aB0-", count: 40)
+        let origin = "https://dispatch.example.org/f"
+        let article = URL(string: "\(origin)/a/fakeid~~/version~/\(key)~~")!
+        let accountAction = URL(string: "\(origin)/settings/fakeid~~/version~/\(key)~~")!
+        XCTAssertNil(NewsletterImageRequest.previewTarget(article))
+        XCTAssertEqual(NewsletterImageRequest.previewTarget(article, allowArticleRedirects: true), article)
+        XCTAssertNil(NewsletterImageRequest.previewTarget(accountAction, allowArticleRedirects: true))
+        XCTAssertNil(NewsletterImageRequest.previewTarget(article.appending(queryItems: [.init(name: "tracking_id", value: "7")]),
+                                                         allowArticleRedirects: true))
+    }
+
+    func testPreviewDropsRecipientIdentifiersOnlyFromRecognizedNewsletterCampaign() {
+        let article = URL(string: "https://news.example.org/story?campaign_id=10&id=20&instance_id=1&user%5Fid=recipient&regi_id=42")!
+        XCTAssertEqual(NewsletterImageRequest.previewTarget(article)?.absoluteString, "https://news.example.org/story?id=20")
+        let profile = URL(string: "https://news.example.org/profile?user_id=recipient")!
+        XCTAssertNil(NewsletterImageRequest.previewTarget(profile))
+    }
+
     func testTitleParsesEntitiesAndIgnoresScripts() {
         let html = "<head><script>var s = '<title>fake</title>';</script><title> Clouds  &amp;\n Sky </title></head>"
         XCTAssertEqual(LinkPreviewHeader.title(Data(html.utf8)), "Clouds & Sky")

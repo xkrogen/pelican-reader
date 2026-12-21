@@ -293,6 +293,50 @@ final class WebCaptureTests: XCTestCase {
     }
 
     @MainActor
+    func testRedirectedHTTP200GateRetriesForOpenAndQueuedSave() async throws {
+        let base = try await fixtureBase()
+        let trial = URLQueryItem(name: "trial", value: UUID().uuidString.lowercased())
+        let gate = URLQueryItem(name: "mode", value: "gate")
+        let login = base.appending(path: "session/index").appending(queryItems: [trial])
+        let resolved = base.appending(path: "session/article").appending(queryItems: [trial, gate])
+        let wrapper = try XCTUnwrap(URL(string: "http://localhost:8765/session/redirect")).appending(queryItems: [trial, gate])
+        let publisher = try XCTUnwrap(PublisherLogin(input: "127.0.0.1"))
+
+        let signedIn = CaptureBrowser()
+        signedIn.webView.frame.size = CGSize(width: 393, height: 852)
+        signedIn.navigate(to: login)
+        try await wait("the fixture's first-party sign-in") { !signedIn.isLoading && signedIn.currentURL == login }
+
+        let path = resolved.path()
+        let beforeOpen = try await fixtureHits(base)[path, default: 0]
+        let browser = CaptureBrowser()
+        browser.webView.frame.size = CGSize(width: 393, height: 852)
+        browser.navigate(to: wrapper, readerPublishers: [publisher])
+        try await wait("open after the publisher redirect") { !browser.isLoading }
+        let afterOpen = try await fixtureHits(base)[path, default: 0]
+        XCTAssertEqual(afterOpen - beforeOpen, 2, "A visible HTTP 200 access gate should be retried once.")
+        XCTAssertEqual(browser.currentURL, resolved)
+        XCTAssertEqual(browser.currentTitle, "The Last Light at Harbor Point")
+
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try LibraryStore(metadataDirectory: directory.appending(path: "metadata"),
+                                     snapshotDirectory: directory.appending(path: "cache"))
+        try store.rememberPublisher(publisher)
+        let id = try store.saveLink(wrapper)
+        let article = try XCTUnwrap(store.articles.first)
+        let queue = CaptureQueue()
+        queue.enqueue(article, in: store)
+        try await wait("offline capture of the same article") { store.isCached(id) || !queue.states.keys.contains(id) }
+        XCTAssertNil(queue.states[id])
+        let snapshot = try XCTUnwrap(store.readSnapshot(for: id))
+        XCTAssertEqual(snapshot.originalURL, browser.currentURL)
+        XCTAssertEqual(snapshot.title, browser.currentTitle)
+        let afterSave = try await fixtureHits(base)[path, default: 0]
+        XCTAssertEqual(afterSave - afterOpen, 2, "Queued capture should make the same single retry as Open.")
+    }
+
+    @MainActor
     func testHTTP200SubscriptionTeaserCannotBecomeTheFirstOfflineCopy() async throws {
         let base = try await fixtureBase()
         let url = base.appending(path: "access/teaser")

@@ -31,7 +31,10 @@ final class LinkBrowserUITests: XCTestCase {
         XCTAssertTrue(publicLink.wait(for: \.isHittable, toEqual: true, timeout: 10))
         publicLink.tap()
         XCTAssertTrue(app.staticTexts["Public Harbor Preview"].waitForExistence(timeout: 15))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
+        let copy = app.buttons["Copy"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        copy.tap()
+        XCTAssertTrue(app.staticTexts["Link copied"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Public Harbor Preview"].waitForNonExistence(timeout: 5))
 
         let protectedLink = reader.links["Protected story link"]
@@ -39,7 +42,11 @@ final class LinkBrowserUITests: XCTestCase {
         protectedLink.tap()
         let open = app.buttons["Open"]
         XCTAssertTrue(open.waitForExistence(timeout: 5))
+        app.buttons["Swipe up to preview"].tap()
+        let protectedBody = app.webViews.staticTexts["The Last Light at Harbor Point"].firstMatch
+        XCTAssertTrue(protectedBody.waitForExistence(timeout: 35))
         open.tap()
+        XCTAssertTrue(app.navigationBars["Browser"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.webViews.staticTexts["The Last Light at Harbor Point"].firstMatch.waitForExistence(timeout: 20))
         XCTAssertFalse(app.buttons["Save Offline"].exists)
     }

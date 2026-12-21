@@ -26,8 +26,10 @@ enum SenderFavicon {
         let deadline = ContinuousClock.now + .seconds(8)
         var visitedPages = Set<URL>()
         var attemptedIcons = Set<URL>()
+        var best: Data?
+        var bestResolution = 0
         for homepage in homepages {
-            guard !Task.isCancelled, ContinuousClock.now < deadline else { return nil }
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { break }
             guard visitedPages.insert(homepage).inserted else { continue }
             // A sender's bare domain may accept mail but never answer HTTPS.
             // Leave time for the next host, including its redirects and icon.
@@ -43,11 +45,16 @@ enum SenderFavicon {
             for icon in icons {
                 guard !Task.isCancelled, ContinuousClock.now < iconLimit else { break }
                 guard attemptedIcons.insert(icon).inserted else { continue }
-                if let data = await before(iconLimit, { await download(icon)?.data }), !Task.isCancelled,
-                   let favicon = SourceIcon.normalizedFavicon(data) { return favicon }
+                guard let data = await before(iconLimit, { await download(icon)?.data }), !Task.isCancelled,
+                      let favicon = SourceIcon.normalizedFavicon(data) else { continue }
+                let resolution = SourceIcon.faviconResolution(favicon)
+                guard resolution > bestResolution else { continue }
+                if resolution >= SourceIcon.faviconPixelSize { return favicon }
+                best = favicon
+                bestResolution = resolution
             }
         }
-        return nil
+        return Task.isCancelled ? nil : best
     }
 
     private static func before<T: Sendable>(
@@ -102,17 +109,34 @@ enum SenderFavicon {
         guard let matches = xmlXPathEvalExpression("/html/head/link", context) else { return [] }
         defer { xmlXPathFreeObject(matches) }
         guard let nodes = matches.pointee.nodesetval?.pointee, let table = nodes.nodeTab, nodes.nodeNr > 0 else { return [] }
-        var urls: [URL] = []
+        var candidates: [URL: (priority: Int, order: Int)] = [:]
         for index in 0..<Int(nodes.nodeNr) {
             guard let node = table[index], let relation = property(node, "rel") else { continue }
             let tokens = relation.lowercased().split(whereSeparator: \.isWhitespace)
-            guard tokens.contains("icon") || tokens.contains("apple-touch-icon"),
-                  let address = property(node, "href"), let url = iconURL(address, relativeTo: page),
-                  !urls.contains(url) else { continue }
-            urls.append(url)
-            if urls.count == 2 { break }
+            let isTouchIcon = tokens.contains("apple-touch-icon") || tokens.contains("apple-touch-icon-precomposed")
+            guard tokens.contains("icon") || isTouchIcon,
+                  let address = property(node, "href"), let url = iconURL(address, relativeTo: page) else { continue }
+            let priority = declaredResolution(property(node, "sizes"))
+                ?? (isTouchIcon ? SourceIcon.faviconPixelSize : 0)
+            if let previous = candidates[url], previous.priority >= priority { continue }
+            candidates[url] = (priority, candidates[url]?.order ?? index)
         }
-        return urls
+        return candidates.sorted { lhs, rhs in
+            if lhs.value.priority == rhs.value.priority { return lhs.value.order < rhs.value.order }
+            return lhs.value.priority > rhs.value.priority
+        }.prefix(4).map(\.key)
+    }
+
+    private static func declaredResolution(_ sizes: String?) -> Int? {
+        let tokens = sizes?.lowercased().split(whereSeparator: \.isWhitespace) ?? []
+        return tokens.compactMap { token -> Int? in
+            if token == "any" { return SourceIcon.faviconPixelSize }
+            let dimensions = token.split(separator: "x", omittingEmptySubsequences: false)
+            guard dimensions.count == 2, let width = Int(dimensions[0]), let height = Int(dimensions[1]),
+                  (2...8192).contains(width), (2...8192).contains(height),
+                  max(width, height) <= min(width, height) * 2 else { return nil }
+            return min(max(width, height), SourceIcon.faviconPixelSize)
+        }.max()
     }
 
     private static func property(_ node: xmlNodePtr, _ name: String) -> String? {

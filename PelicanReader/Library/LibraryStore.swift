@@ -102,10 +102,12 @@ private struct LibraryDocument: Codable {
 @MainActor
 @Observable
 final class LibraryStore {
+    private typealias SenderIcon = (data: Data, resolution: Int)
+
     private var document: LibraryDocument
     private var sizes: [UUID: Int] = [:]
     private var icons: [UUID: Data] = [:]
-    private var senderIcons: [String: Data] = [:]
+    private var senderIcons: [String: SenderIcon] = [:]
     @ObservationIgnored private var retryAfter: [String: Date] = [:]
     private var iconByHost: [String: Data] = [:]
     private let metadataURL: URL
@@ -114,7 +116,7 @@ final class LibraryStore {
     var articles: [LibraryArticle] { document.articles }
     func sourceIcon(for article: LibraryArticle) -> Data? {
         if article.newsletterID != nil {
-            return article.readingMetadata?.senderDomain.flatMap { senderIcons[$0] }
+            return article.readingMetadata?.senderDomain.flatMap { senderIcons[$0]?.data }
         }
         if let icon = icons[article.id] { return icon }
         guard let host = article.sourceURL.host()?.lowercased() else { return nil }
@@ -127,10 +129,18 @@ final class LibraryStore {
         for article in articles {
             guard let icon = icons[article.id] else { continue }
             if article.newsletterID != nil {
-                if let domain = article.readingMetadata?.senderDomain { senderIcons[domain] = icon }
+                if let domain = article.readingMetadata?.senderDomain {
+                    indexSenderIcon(icon, resolution: SourceIcon.faviconResolution(icon), for: domain)
+                }
             } else if let host = article.sourceURL.host()?.lowercased() {
                 iconByHost[host] = icon
             }
+        }
+    }
+
+    private func indexSenderIcon(_ data: Data, resolution: Int, for domain: String) {
+        if resolution > (senderIcons[domain]?.resolution ?? 0) {
+            senderIcons[domain] = (data, resolution)
         }
     }
 
@@ -295,7 +305,7 @@ final class LibraryStore {
         let data = try PropertyListEncoder().encode(snapshot)
         let isNewsletter = articles.first { $0.id == id }?.newsletterID != nil
         let icon = isNewsletter
-            ? snapshot.readingMetadata?.senderDomain.flatMap { senderIcons[$0] }
+            ? snapshot.readingMetadata?.senderDomain.flatMap { senderIcons[$0]?.data }
             : snapshot.readingMetadata?.icon.flatMap(SourceIcon.normalized)
         let totalSize = data.count + (icon?.count ?? 0)
         guard totalSize <= cacheLimitBytes else { throw LibraryError.snapshotTooLarge }
@@ -448,7 +458,7 @@ final class LibraryStore {
         lookup: (GmailNewsletterID) async throws -> String?,
         fetch: (String) async -> Data?
     ) async {
-        var attempted = Set<String>()
+        var fetchedIcons: [String: SenderIcon] = [:]
         for item in articles.sorted(by: { $0.displayDate > $1.displayDate }) {
             guard !Task.isCancelled, canContinue() else { return }
             guard let source = item.newsletterID, let identity = GmailNewsletterID(sourceID: source),
@@ -474,28 +484,34 @@ final class LibraryStore {
                     }
                 } catch { return }
             }
-            guard let domain, icons[item.id] == nil, cacheUsageBytes < cacheLimitBytes else { continue }
-            let icon: Data
-            if let cached = senderIcons[domain] {
-                icon = cached
-            } else {
-                guard (retryAfter[domain] ?? .distantPast) < Date(),
-                      attempted.insert(domain).inserted else { continue }
+            guard let domain else { continue }
+            if fetchedIcons[domain] == nil,
+               (senderIcons[domain]?.resolution ?? 0) < SourceIcon.faviconPixelSize,
+               (retryAfter[domain] ?? .distantPast) < Date(),
+               cacheUsageBytes < cacheLimitBytes || icons[item.id] != nil {
                 let result = await fetch(domain)
                 guard !Task.isCancelled, canContinue() else { return }
-                guard let data = result, let image = SourceIcon.normalizedFavicon(data) else {
-                    retryAfter[domain] = Date().addingTimeInterval(6 * 3600)
-                    continue
+                if let data = result.flatMap(SourceIcon.normalizedFavicon) {
+                    fetchedIcons[domain] = (data, SourceIcon.faviconResolution(data))
                 }
-                icon = image
+                if (fetchedIcons[domain]?.resolution ?? 0) < SourceIcon.faviconPixelSize {
+                    retryAfter[domain] = Date().addingTimeInterval(6 * 3600)
+                }
             }
-            guard icons[item.id] == nil, let size = sizes[item.id], icon.count <= cacheLimitBytes - cacheUsageBytes,
+            guard let size = sizes[item.id],
                   articles.first(where: { $0.id == item.id })?.readingMetadata?.senderDomain == domain else { continue }
+            let previous = icons[item.id]
+            let previousResolution = previous.map(SourceIcon.faviconResolution) ?? 0
+            let available = cacheLimitBytes - cacheUsageBytes + (previous?.count ?? 0)
+            let candidates = [fetchedIcons[domain], senderIcons[domain]].compactMap { $0 }
+            guard let icon = candidates.filter({
+                $0.resolution > previousResolution && $0.data.count <= available
+            }).max(by: { $0.resolution < $1.resolution }) else { continue }
             do {
-                try icon.write(to: iconFile(for: item.id), options: .atomic)
-                sizes[item.id] = size + icon.count
-                icons[item.id] = icon
-                senderIcons[domain] = icon
+                try icon.data.write(to: iconFile(for: item.id), options: .atomic)
+                sizes[item.id] = size - (previous?.count ?? 0) + icon.data.count
+                icons[item.id] = icon.data
+                indexSenderIcon(icon.data, resolution: icon.resolution, for: domain)
             } catch { continue }
         }
     }

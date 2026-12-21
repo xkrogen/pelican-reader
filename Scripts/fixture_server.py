@@ -55,6 +55,7 @@ observer.observe(detail);
 </script>
 """
 SESSION_ARTICLE = ARTICLE.replace('<p class="end-marker"', LAZY_MEDIA + '<p class="end-marker"', 1)
+SESSION_GATE_ARTICLE = ARTICLE.split("<script>", 1)[0] + "</body></html>"
 
 FEATURE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Charting the harbor</title>
@@ -206,14 +207,16 @@ class FixtureHandler(BaseHTTPRequestHandler):
         elif path in ("/session/login", "/session/index", "/session/redirect", "/session/article"):
             # A per-test token prevents a prior simulator run's cookie from
             # satisfying a new test. No accounts or credentials are involved.
+            query = parse_qs(parsed.query)
             try:
-                trial = str(UUID(parse_qs(parsed.query).get("trial", [""])[0]))
+                trial = str(UUID(query.get("trial", [""])[0]))
             except ValueError:
                 self.send_body(400, "missing trial\n", "text/plain; charset=utf-8")
                 return
             if path == "/session/redirect":
+                gate = "&mode=gate" if query.get("mode") == ["gate"] else ""
                 self.send_response(302)
-                self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/session/article?trial={trial}")
+                self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/session/article?trial={trial}{gate}")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
             elif path == "/session/index":
@@ -234,7 +237,10 @@ class FixtureHandler(BaseHTTPRequestHandler):
             else:
                 cookie = SimpleCookie(self.headers.get("Cookie", "")).get("pelican_fixture_auth")
                 if cookie is not None and cookie.value == trial:
-                    self.send_body(200, SESSION_ARTICLE, "text/html; charset=utf-8")
+                    article = SESSION_GATE_ARTICLE if query.get("mode") == ["gate"] else SESSION_ARTICLE
+                    self.send_body(200, article, "text/html; charset=utf-8")
+                elif query.get("mode") == ["gate"]:
+                    self.send_body(200, TEASER, "text/html; charset=utf-8")
                 else:
                     self.send_body(401, "<title>Sign in</title><p>Sign in to read.</p>", "text/html; charset=utf-8")
         elif path == "/public-preview":

@@ -22,28 +22,48 @@ enum NewsletterImageRequest {
         return nil
     }
 
-    // Use the same address checks and pinned, credential-free transport as remote images.
-    static func pageHead(_ initial: URL) async -> Data? {
-        await pageHeadResponse(initial, allowLocalFixture: true)?.data
+    static func isLivePreviewEligible(_ url: URL) -> Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-enable-test-fixtures"),
+           url.scheme == "http", url.host() == "localhost", url.port == 8765,
+           url.user == nil, url.password == nil, url.path() == "/session/redirect" { return true }
+        #endif
+        return previewTarget(url, allowArticleRedirects: true) != nil
     }
 
-    static func pageHeadResponse(_ initial: URL, allowLocalFixture: Bool = false) async -> (url: URL, data: Data)? {
+    // Use the same address checks and pinned, credential-free transport as remote images.
+    static func pageHeadResponse(
+        _ initial: URL,
+        allowLocalFixture: Bool = false,
+        allowArticleRedirects: Bool = false
+    ) async -> (url: URL, data: Data)? {
         var url = initial
+        var visited: Set<URL> = []
         for _ in 0..<3 {
-            guard !Task.isCancelled, let target = previewTarget(url, allowLocalFixture: allowLocalFixture),
+            guard !Task.isCancelled, let target = previewTarget(url, allowLocalFixture: allowLocalFixture,
+                                                                allowArticleRedirects: allowArticleRedirects),
+                  visited.insert(target).inserted,
                   let response = await fetch(target, preview: true) else { return nil }
             if let location = response.location {
                 guard let next = URL(string: location, relativeTo: target) else { return nil }
                 url = next.absoluteURL
             } else {
                 guard let data = response.data else { return nil }
+                if allowArticleRedirects, url.scheme == "https", url.host() == target.host() {
+                    // The browser needs the publisher's exact URL. Only the anonymous request uses the scrubbed query.
+                    return (url, data)
+                }
                 return (target, data)
             }
         }
         return nil
     }
 
-    static func previewTarget(_ url: URL, allowLocalFixture: Bool = true) -> URL? {
+    static func previewTarget(
+        _ url: URL,
+        allowLocalFixture: Bool = true,
+        allowArticleRedirects: Bool = false
+    ) -> URL? {
         #if DEBUG && targetEnvironment(simulator)
         if allowLocalFixture, ProcessInfo.processInfo.arguments.contains("-enable-test-fixtures"),
            url.absoluteString == "http://127.0.0.1:8765/public-preview" { return url }
@@ -51,14 +71,36 @@ enum NewsletterImageRequest {
         let address = url.absoluteString.removingPercentEncoding ?? url.absoluteString
         guard address.range(of: #"(?i)unsub|remove|sign[-_]?in|login|opt[-_]?out|logout|sign[-_]?out|magic[-_]?link|password|verify|confirm|activate|delete|token=|reset|auth/"#,
                             options: .regularExpression) == nil else { return nil }
-        guard !url.pathComponents.contains(where: { $0.count > 120 && !$0.contains("-") }) else { return nil }
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return nil }
+        // Some click URLs carry the destination in an opaque path. Only a tapped
+        // link may resolve the article route. Other routes can perform account actions.
+        let opaqueClick = parts.percentEncodedPath.range(
+            of: #"^/f/[^/]+/[A-Za-z0-9_-]+~~/[A-Za-z0-9_-]+~/[A-Za-z0-9_~-]+$"#,
+            options: .regularExpression
+        ) != nil
+        if opaqueClick {
+            guard allowArticleRedirects, parts.scheme?.lowercased() == "https",
+                  parts.percentEncodedPath.hasPrefix("/f/a/"), parts.query == nil else { return nil }
+        } else if url.pathComponents.contains(where: { $0.count > 120 && (!$0.contains("-") || $0.contains("~")) }) {
+            return nil
+        }
         // Drop campaign fields only from the anonymous title lookup. Keep the encoded
         // values and ordering of article parameters, including repeated keys.
-        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return nil }
         if let query = parts.percentEncodedQuery {
-            let kept = query.split(separator: "&", omittingEmptySubsequences: false).filter { field in
-                let name = field.prefix { $0 != "=" }.lowercased()
-                return !name.hasPrefix("utm_") && !["tracking", "gclid", "fbclid", "mc_cid", "mc_eid"].contains(name)
+            let fields = query.split(separator: "&", omittingEmptySubsequences: false)
+            let names = fields.map {
+                let name = String($0.prefix { $0 != "=" })
+                return (name.removingPercentEncoding ?? name).lowercased()
+            }
+            let hasNewsletterCampaign = names.contains("campaign_id") && names.contains("instance_id")
+            let kept: [Substring] = zip(fields, names).compactMap { field, name in
+                if name.hasPrefix("utm_") || ["tracking", "gclid", "fbclid", "mc_cid", "mc_eid"].contains(name) {
+                    return nil
+                }
+                if hasNewsletterCampaign && ["campaign_id", "emc", "instance_id", "regi_id", "segment_id", "user_id"].contains(name) {
+                    return nil
+                }
+                return field
             }
             parts.percentEncodedQuery = kept.isEmpty ? nil : kept.joined(separator: "&")
         }

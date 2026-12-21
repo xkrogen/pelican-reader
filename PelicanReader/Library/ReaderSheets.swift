@@ -48,6 +48,9 @@ struct PublisherLoginSheet: View {
                 if browser.isLoading { ProgressView().frame(maxWidth: .infinity) }
                 Divider()
                 LiveWebView(browser: browser)
+                    .task(id: browser.isLoading) {
+                        if !browser.isLoading { await PublisherSessionEvidence.shared.inspect(browser) }
+                    }
             }
             .navigationTitle("Add Login")
             .navigationBarTitleDisplayMode(.inline)
@@ -151,6 +154,9 @@ struct BrowserSheet: View {
                 if browser.isLoading || isCapturing { ProgressView().frame(maxWidth: .infinity) }
                 Divider()
                 LiveWebView(browser: browser)
+                    .task(id: browser.isLoading) {
+                        if !browser.isLoading { await PublisherSessionEvidence.shared.inspect(browser) }
+                    }
             }
             .navigationTitle("Browser")
             .navigationBarTitleDisplayMode(.inline)
@@ -247,7 +253,7 @@ struct ArticleSheet: View {
     @State private var presentedDestination: LinkDestination?
     @State private var showStaticCopy = false
     @State private var damagedCopy = false
-    @State private var savedLink = false
+    @State private var linkNotice: String?
     @State private var saveError: String?
     @State private var chrome = ReadingChrome()
     @ScaledMetric(relativeTo: .headline) private var titleHeight: CGFloat = 48
@@ -255,7 +261,7 @@ struct ArticleSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let titleMargin: CGFloat = 6
-    private let controlHeight: CGFloat = 56
+    private let controlHeight: CGFloat = 50
     private let controlPadding: CGFloat = 4
     private let controlMargin: CGFloat = 10
 
@@ -295,51 +301,39 @@ struct ArticleSheet: View {
             presentedDestination = nextDestination
             nextDestination = nil
         }) { selection in
-            VStack(alignment: .leading, spacing: 12) {
-                LinkPreviewHeader(url: selection.url, savedTitle: savedTitle(selection.url), isOnline: isOnline)
-                HStack(spacing: 8) {
-                    Button("Save", systemImage: "tray.and.arrow.down") {
-                        do {
-                            try onSaveLink(selection.url)
-                            link = nil
-                            savedLink = true
-                        } catch {
-                            link = nil
-                            saveError = error.localizedDescription
-                        }
-                    }
-                    Button("Open", systemImage: "safari") {
-                        nextDestination = .browser(selection.url)
-                        link = nil
-                    }
-                    Button("Share", systemImage: "square.and.arrow.up") {
-                        nextDestination = .share(selection.url)
-                        link = nil
-                    }
-                }
-                .buttonStyle(.bordered)
-                .labelStyle(.titleAndIcon)
+            ReaderLinkSheet(url: selection.url, savedTitle: savedTitle(selection.url),
+                            isOnline: isOnline, publishers: publishers) {
+                do {
+                    try onSaveLink(selection.url)
+                    linkNotice = "Link saved"
+                } catch { saveError = error.localizedDescription }
+                link = nil
+            } open: { destination in
+                nextDestination = .browser(destination)
+                link = nil
+            } copy: {
+                UIPasteboard.general.string = selection.url.absoluteString
+                linkNotice = "Link copied"
+                link = nil
+            } share: {
+                nextDestination = .share(selection.url)
+                link = nil
             }
-            .buttonStyle(.bordered)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(24)
-            .presentationDetents([.height(252), .medium, .large])
-            .presentationDragIndicator(.visible)
         }
         .alert("Could not save link", isPresented: Binding(
             get: { saveError != nil }, set: { if !$0 { saveError = nil } }
         )) { Button("OK", role: .cancel) {} } message: { Text(saveError ?? "") }
         .overlay(alignment: .top) {
-            if savedLink {
-                Label("Link saved", systemImage: "checkmark.circle.fill")
+            if let notice = linkNotice {
+                Label(notice, systemImage: "checkmark.circle.fill")
                     .font(.subheadline.weight(.semibold)).padding()
                     .libraryGlass(Capsule()).padding(.top, 12)
                     .accessibilityElement(children: .combine)
                     .allowsHitTesting(false)
-                    .task {
-                        UIAccessibility.post(notification: .announcement, argument: "Link saved")
+                    .task(id: notice) {
+                        UIAccessibility.post(notification: .announcement, argument: notice)
                         try? await Task.sleep(for: .seconds(3))
-                        savedLink = false
+                        if !Task.isCancelled { linkNotice = nil }
                     }
             }
         }
@@ -417,20 +411,15 @@ struct ArticleSheet: View {
                 dismiss()
             }
             if article.snapshot.interactive != nil && !damagedCopy {
-                Menu {
-                    Button(showStaticCopy ? "Interactive copy" : "Static copy") {
-                        changeCopy(toStatic: !showStaticCopy)
-                    }
-                } label: {
-                    Label("Reading options", systemImage: "ellipsis.circle")
-                        .frame(width: 62, height: controlHeight)
-                        .contentShape(Rectangle())
+                ActionIcon(title: showStaticCopy ? "Interactive copy" : "Static copy",
+                           symbol: showStaticCopy ? "play.rectangle" : "doc.richtext") {
+                    changeCopy(toStatic: !showStaticCopy)
                 }
             }
         }
         .buttonStyle(.plain)
         .labelStyle(.iconOnly)
-        .font(.system(size: 22, weight: .semibold))
+        .font(.system(size: 20, weight: .semibold))
         .padding(.horizontal, 10)
         .padding(.vertical, controlPadding)
         .libraryGlass(Capsule())
@@ -439,12 +428,8 @@ struct ArticleSheet: View {
 
     private func readingButton(_ title: String, icon: String, identifier: String,
                                action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: icon)
-                .frame(width: 62, height: controlHeight)
-                .contentShape(Rectangle())
-        }
-        .accessibilityIdentifier(identifier)
+        ActionIcon(title: title, symbol: icon, action: action)
+            .accessibilityIdentifier(identifier)
     }
 
     private func updateChrome(_ chrome: ReadingChrome) {
@@ -458,6 +443,82 @@ struct ArticleSheet: View {
 
     private func selectLink(_ url: URL) {
         link = SelectedLink(url: url)
+    }
+}
+
+private struct ReaderLinkSheet: View {
+    let url: URL
+    let savedTitle: String?
+    let isOnline: Bool
+    let publishers: [PublisherLogin]
+    let save: () -> Void
+    let open: (URL) -> Void
+    let copy: () -> Void
+    let share: () -> Void
+
+    @State private var detent: PresentationDetent = .height(244)
+    @State private var liveTitle: String?
+    @State private var publisherURL: URL?
+
+    var body: some View {
+        VStack(spacing: 16) {
+            LinkPreviewHeader(url: url, savedTitle: savedTitle, isOnline: isOnline, liveTitle: liveTitle) { destination in
+                // Enter a known publisher directly so its cookies apply to the first request.
+                if destination.host != url.host, destination.scheme == "https",
+                   CaptureBrowser.canRetry(destination, publishers: publishers) {
+                    publisherURL = destination
+                }
+            }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 18) {
+                ActionIcon(title: "Save", symbol: "tray.and.arrow.down", action: save).libraryGlass(Circle())
+                ActionIcon(title: "Open", symbol: "safari") { open(publisherURL ?? url) }.libraryGlass(Circle())
+                ActionIcon(title: "Copy", symbol: "doc.on.doc", action: copy).libraryGlass(Circle())
+                ActionIcon(title: "Share", symbol: "square.and.arrow.up", action: share).libraryGlass(Circle())
+            }
+            .foregroundStyle(Color.accentColor)
+            if detent == .large {
+                if !NewsletterImageRequest.isLivePreviewEligible(url) {
+                    ContentUnavailableView("Use Open to visit this link", systemImage: "hand.raised")
+                } else if isOnline {
+                    ExpandedPage(url: publisherURL ?? url, publishers: publishers, liveTitle: $liveTitle)
+                } else {
+                    ContentUnavailableView("Preview unavailable offline", systemImage: "wifi.slash")
+                }
+            } else {
+                Button("Swipe up to preview") { detent = .large }
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 20).padding(.top, 24)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .presentationDetents([.height(244), .large], selection: $detent)
+        .presentationDragIndicator(.visible)
+        .presentationContentInteraction(.scrolls)
+    }
+}
+
+private struct ExpandedPage: View {
+    let url: URL
+    let publishers: [PublisherLogin]
+    @Binding var liveTitle: String?
+    @StateObject private var browser = CaptureBrowser()
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let host = browser.currentURL?.host {
+                Text(host).font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if browser.isLoading { ProgressView() }
+            if let error = browser.errorMessage { Text(error).font(.footnote) }
+            LiveWebView(browser: browser)
+                .clipShape(RoundedRectangle(cornerRadius: 15))
+        }
+        .task { browser.navigate(to: url, readerPublishers: publishers) }
+        .onChange(of: browser.currentTitle) { _, title in
+            if liveTitle == nil, let title { liveTitle = title }
+        }
+        .onDisappear { browser.webView.stopLoading() }
     }
 }
 

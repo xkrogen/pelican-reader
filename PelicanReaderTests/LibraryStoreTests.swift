@@ -275,6 +275,75 @@ final class LibraryStoreTests: XCTestCase {
 
 extension LibraryStoreTests {
     @MainActor
+    func testImprovesLegacySenderIconWithoutEvictingOrChangingNewsletter() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = try makeStore(at: root)
+        let domain = "news.example.org"
+        let page = PageSnapshot(data: Data("Saved text".utf8), originalURL: URL(string: "https://example.invalid/newsletter")!,
+                                title: "Morning", format: .html,
+                                readingMetadata: .init(publishedAt: nil, text: "Saved text", senderDomain: domain))
+        for id in ["first", "second"] {
+            try original.saveNewsletter(sourceID: "gmail:4:demo:" + id, snapshot: page)
+        }
+        func png(_ width: Int) throws -> Data {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: width), format: format).image { ctx in
+                UIColor.orange.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: width, height: width))
+            }
+            return try XCTUnwrap(image.pngData())
+        }
+        let legacy = try XCTUnwrap(SourceIcon.normalizedFavicon(png(16)))
+        let improved = try png(96)
+        XCTAssertGreaterThan(try XCTUnwrap(SourceIcon.normalizedFavicon(improved)).count, legacy.count)
+        for article in original.articles {
+            let file = root.appending(path: "snapshots/\(article.id.uuidString).icon.png")
+            try legacy.write(to: file)
+        }
+        let store = try makeStore(at: root)
+        let usage = store.cacheUsageBytes
+        var fetches = 0
+        func refresh(_ store: LibraryStore, returning data: Data?) async {
+            await store.refreshSenderIcons(accountID: "demo", canContinue: { true }, lookup: { _ in
+                XCTFail("The sender domain is already recorded")
+                return nil
+            }, fetch: { sender in
+                XCTAssertEqual(sender, domain)
+                fetches += 1
+                return data
+            })
+        }
+        await refresh(store, returning: nil)
+        await refresh(store, returning: improved)
+        XCTAssertEqual(fetches, 1)
+        XCTAssertEqual(store.cacheUsageBytes, usage)
+        XCTAssertTrue(store.articles.allSatisfy { store.sourceIcon(for: $0) == legacy })
+
+        let reopened = try makeStore(at: root)
+        let cacheLimit = reopened.cacheLimitBytes
+        try reopened.setCacheLimit(usage)
+        await refresh(reopened, returning: improved)
+        XCTAssertEqual(fetches, 2)
+        XCTAssertTrue(reopened.articles.allSatisfy { reopened.isCached($0.id) && reopened.sourceIcon(for: $0) == legacy })
+        try reopened.setCacheLimit(cacheLimit)
+        await refresh(reopened, returning: improved)
+        XCTAssertEqual(fetches, 3)
+        let final = try makeStore(at: root)
+        await refresh(final, returning: nil)
+        XCTAssertEqual(fetches, 3)
+        let icon = try XCTUnwrap(final.sourceIcon(for: try XCTUnwrap(final.articles.first)))
+        XCTAssertEqual(SourceIcon.faviconResolution(icon), 84)
+        XCTAssertEqual(final.cacheUsageBytes, usage + 2 * (icon.count - legacy.count))
+        for article in final.articles {
+            XCTAssertEqual(try final.readSnapshot(for: article.id), page)
+        }
+        try final.delete(try XCTUnwrap(final.articles.first).id)
+        XCTAssertEqual(final.sourceIcon(for: try XCTUnwrap(final.articles.first)), icon)
+    }
+
+    @MainActor
     func testSenderIconsMigrateOnceAndShareCacheWithoutChangingMessages() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

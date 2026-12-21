@@ -4,7 +4,7 @@ import UIKit
 // Test responses enter through the real Gmail API decoder and library save path.
 @MainActor
 final class GmailTestAccount: GmailAuthorization {
-    private var connected = false
+    private var connected = ProcessInfo.processInfo.arguments.contains("-gmail-test-connected")
     private let identity = GmailCredentials(account: GmailAccount(id: "fixture-account", email: nil),
                                             accessToken: "fixture-token")
 

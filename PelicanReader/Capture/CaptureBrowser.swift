@@ -4,11 +4,12 @@ import WebKit
 
 @MainActor
 final class CaptureBrowser: NSObject, ObservableObject {
-    // Login, capture and live Open share one persistent publisher session.
+    // Login, capture, preview and live Open share one persistent publisher session.
     private static let publisherStore = WKWebsiteDataStore.default()
     let webView: WKWebView
     @Published private(set) var isLoading = false
     @Published private(set) var currentURL: URL?
+    @Published private(set) var currentTitle: String?
     @Published private(set) var errorMessage: String?
 
     private var activeNavigation: WKNavigation?
@@ -38,8 +39,10 @@ final class CaptureBrowser: NSObject, ObservableObject {
 
     static func canRetry(_ target: URL, publishers: [PublisherLogin]) -> Bool {
         #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.arguments.contains("-enable-test-fixtures"),
-           target.absoluteString.hasPrefix("http://127.0.0.1:8765/session/article?trial=") { return true }
+        if target.absoluteString.hasPrefix("http://127.0.0.1:8765/session/article?trial="),
+           ProcessInfo.processInfo.arguments.contains("-enable-test-fixtures") || publishers.contains(where: { $0.id == "127.0.0.1" }) {
+            return true
+        }
         #endif
         guard target.scheme == "https", let host = target.host()?.lowercased(),
               NewsletterImageRequest.previewTarget(target) != nil else { return false }
@@ -213,6 +216,7 @@ final class CaptureBrowser: NSObject, ObservableObject {
         deniedDestination = nil
         errorMessage = nil
         completedNavigation = nil
+        currentTitle = nil
         isLoading = true
         activeNavigation = webView.load(request)
         if activeNavigation == nil {
@@ -284,6 +288,7 @@ extension CaptureBrowser: WKNavigationDelegate {
         activeNavigation = navigation
         completedNavigation = nil
         errorMessage = nil
+        currentTitle = nil
         isLoading = true
     }
 
@@ -296,12 +301,11 @@ extension CaptureBrowser: WKNavigationDelegate {
            response.statusCode >= 400 {
             currentURL = response.url
             let status = response.statusCode
-            // A cross-site redirect can arrive without the publisher's same-site session.
-            // Only the initial reader GET may retry, after the destination has committed.
-            if status == 401, let openedLink, openedLink.navigation === activeNavigation,
-               let target = response.url, target.host() != openedLink.url.host(),
-               Self.canRetry(target, publishers: openedLink.publishers) {
+            // Let the publisher commit before repeating the GET in its own context.
+            if status == 401, let target = response.url, canRetryOpenedLink(at: target, navigation: activeNavigation) {
                 deniedDestination = target
+                decisionHandler(.allow)
+                return
             }
             errorMessage = [401, 403].contains(status)
                 ? "The website denied access (HTTP \(status)). Sign in and try again."
@@ -316,13 +320,48 @@ extension CaptureBrowser: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
         guard let navigation, navigation === activeNavigation else { return }
-        if let target = deniedDestination, target == webView.url, navigation === openedLink?.navigation {
+        if let target = deniedDestination, navigation === openedLink?.navigation {
             navigate(to: target)
             return
         }
+        guard errorMessage == nil else {
+            finishNavigation(navigation, title: nil)
+            return
+        }
+        Task {
+            // Some publishers answer with an access gate and HTTP 200. Reuse the
+            // capture detector and allow the same single direct retry for these pages.
+            if let target = webView.url, canRetryOpenedLink(at: target, navigation: navigation) {
+                let gate = try? await CaptureAccessGate.detect(in: webView)
+                guard navigation === activeNavigation else { return }
+                if gate != nil, webView.url == target {
+                    navigate(to: target)
+                    return
+                }
+            }
+            // WebKit can publish its title property after the finish callback.
+            var title = webView.title
+            if title?.isEmpty != false {
+                title = (try? await webView.evaluateJavaScript("document.title", in: nil, contentWorld: .defaultClient)) as? String
+            }
+            guard navigation === activeNavigation else { return }
+            finishNavigation(navigation, title: title)
+        }
+    }
+
+    private func canRetryOpenedLink(at target: URL, navigation: WKNavigation?) -> Bool {
+        guard let openedLink, openedLink.navigation === navigation,
+              target.host()?.lowercased() != openedLink.url.host()?.lowercased() else { return false }
+        return Self.canRetry(target, publishers: openedLink.publishers)
+    }
+
+    private func finishNavigation(_ navigation: WKNavigation, title: String?) {
         activeNavigation = nil
+        openedLink = nil
+        deniedDestination = nil
         completedNavigation = errorMessage == nil ? navigation : nil
         currentURL = webView.url
+        currentTitle = title.flatMap { $0.isEmpty ? nil : $0 }
         isLoading = false
     }
 
@@ -341,6 +380,7 @@ extension CaptureBrowser: WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         activeNavigation = nil
         completedNavigation = nil
+        currentTitle = nil
         isLoading = false
         errorMessage = "The page stopped responding. Open it again to continue."
     }

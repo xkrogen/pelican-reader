@@ -30,11 +30,30 @@ struct GmailSettingsSection: View {
             if service.isConfigured {
                 connectionControls
                 if service.hasStoredSession {
-                    Button("Sync Gmail now", systemImage: "arrow.clockwise") {
-                        Task { await onConnected() }
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text("Last fetched")
+                            if let date = service.lastSuccessfulFetch(label: label) {
+                                TimelineView(.everyMinute) { _ in
+                                    Text(date, format: .relative(presentation: .named))
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            } else {
+                                Text("No successful fetch recorded").font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Button {
+                            Task { await onConnected() }
+                        } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Sync Gmail now")
+                        .actionHint("Refresh newsletters")
+                        .disabled(service.isRefreshing || service.isAuthorizing || cleanedLabel != label)
+                        .accessibilityIdentifier("gmail-sync-now")
                     }
-                    .disabled(service.isRefreshing || service.isAuthorizing || cleanedLabel != label)
-                    .accessibilityIdentifier("gmail-sync-now")
                 }
             } else {
                 Text("Gmail setup is required. Configure the Google iOS OAuth client for Pelican Reader, then install the configured build.")
@@ -72,7 +91,7 @@ struct GmailSettingsSection: View {
             Text("Gmail newsletters")
         } footer: {
             if service.isConfigured {
-                Text("Pelican Reader saves messages with this Gmail label from the last seven days. Newsletters already saved stay in your library. Saving images also fetches site icons from sender domains. Image requests contact external hosts and can signal an email open. Known tracking pixels are blocked. Turning this off keeps existing pictures.")
+                Text("Pelican Reader checks this Gmail label for messages from the last seven days, including when you refresh manually. Edit the label above and tap Save label to change it. Newsletters already saved stay in your library. Saving images also fetches site icons from sender domains. Image requests contact external hosts and can signal an email open. Known tracking pixels are blocked. Turning this off keeps existing pictures.")
             }
         }
         .onChange(of: label) { _, value in draftLabel = value }

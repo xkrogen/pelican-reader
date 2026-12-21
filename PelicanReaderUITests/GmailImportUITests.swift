@@ -23,9 +23,11 @@ final class GmailImportUITests: XCTestCase {
         app.alerts.buttons["Continue with Google"].tap()
         XCTAssertTrue(app.staticTexts["Saved 1 newsletter."].waitForExistence(timeout: 10))
 
+        XCTAssertTrue(app.staticTexts["Last fetched"].waitForExistence(timeout: 5))
         app.buttons["gmail-sync-now"].tap()
         XCTAssertTrue(app.staticTexts["Gmail is up to date."].waitForExistence(timeout: 10))
         app.terminate()
+        app.launchArguments.append("-gmail-test-connected")
         app.launch()
         app.tabBars.buttons["Inbox"].tap()
 
@@ -41,5 +43,15 @@ final class GmailImportUITests: XCTestCase {
             format: "label CONTAINS %@", "A newsletter from the Gmail API fixture."
         )).firstMatch
         XCTAssertTrue(body.waitForExistence(timeout: 45), "The reader did not display the saved Gmail body")
+        app.buttons["reader-archive"].tap()
+        app.tabBars.buttons["Settings"].tap()
+        let split = app.switches["split-inbox"]
+        for _ in 0..<4 where !split.isHittable { app.swipeDown() }
+        split.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertTrue(app.tabBars.buttons["Saved"].waitForExistence(timeout: 5))
+        app.tabBars.buttons["Inbox"].tap()
+        let empty = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "caught up")).firstMatch
+        XCTAssertTrue(empty.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Connect Gmail in Settings to receive newsletters here."].exists)
     }
 }
