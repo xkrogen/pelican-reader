@@ -34,6 +34,15 @@ jobs:
       - run: python3 -m unittest discover -s Scripts -p 'test_*.py'
 
   simulator:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: app
+            selection: -skip-testing:PelicanReaderUITests
+          - suite: ui
+            selection: -only-testing:PelicanReaderUITests
+    name: simulator (${{ matrix.suite }})
     runs-on: macos-26
     timeout-minutes: 60
     env:
@@ -42,4 +51,4 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: Scripts/ci-simulator.sh
+      - run: Scripts/ci-simulator.sh "${{ matrix.selection }}"

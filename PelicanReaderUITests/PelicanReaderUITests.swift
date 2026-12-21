@@ -70,16 +70,8 @@ final class PelicanReaderUITests: XCTestCase {
         let app = isolatedApp()
         app.launchArguments.append("-enable-test-fixtures")
         app.launch()
-        setSimulatedOffline(true, in: app)
-        app.tabBars.buttons["Inbox"].tap()
-        for url in ["https://first.example.org/story", "https://second.example.org/story"] {
-            app.buttons["Add link"].tap()
-            let field = app.textFields["URL"]
-            XCTAssertTrue(field.waitForExistence(timeout: 5))
-            field.tap()
-            field.typeText(url)
-            app.buttons["Save link"].tap()
-        }
+        // URL entry has its own UI test. Start bulk actions with two known rows.
+        fixtureButton("Add sample links offline", in: app).tap()
         let first = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "first.example.org")).firstMatch
         let second = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "second.example.org")).firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 5))

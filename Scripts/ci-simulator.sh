@@ -33,6 +33,10 @@ for attempt in {1..30}; do
   sleep 1
 done
 
-xcodebuild -project PelicanReader.xcodeproj -scheme PelicanReader \
+runner=(xcodebuild)
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+  runner=(python3 Scripts/ci_xcode.py "$simulator_id")
+fi
+"${runner[@]}" -project PelicanReader.xcodeproj -scheme PelicanReader \
   -destination "platform=iOS Simulator,id=$simulator_id,arch=arm64" \
   -onlyUsePackageVersionsFromResolvedFile -parallel-testing-enabled NO ARCHS=arm64 test "$@"

@@ -15,6 +15,12 @@ The helper starts a loopback fixture server on port 8765, chooses an installed i
 
 For one test class, use `Scripts/ci-simulator.sh -only-testing:PelicanReaderTests/LibraryFiltersTests`. The Python tests use fake device and signing responses.
 
+### Simulator reliability in GitHub Actions
+
+The app tests and UI tests run on independent macOS runners. Each waits for the simulator to boot and runs its suite serially. Xcode retries a failing test once in a fresh process. Check the job summary for intermittent failures even on green builds. A repeat failure fails the job.
+
+If boot or XCTest initialization fails before any test starts, the runner can restart its simulator once. A compilation error or partial test run does not trigger a full suite retry. Local runs keep the default single attempt. To reproduce a flaky test locally, pass `-retry-tests-on-failure -test-iterations 2 -test-repetition-relaunch-enabled YES` alongside `-only-testing:` with the test identifier.
+
 ## Manual checks
 
 - Add `-enable-test-fixtures` and `-library-test-id` followed by a fresh UUID as Debug launch arguments. Import a sample newsletter from Settings.

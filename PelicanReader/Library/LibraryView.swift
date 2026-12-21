@@ -545,6 +545,15 @@ private struct LibraryTabs: View {
                     tab = .inbox
                 }
             }
+            Button("Add sample links offline") {
+                simulateOffline = true
+                perform {
+                    for host in ["first.example.org", "second.example.org"] {
+                        try store.saveLink(URL(string: "https://\(host)/story")!)
+                    }
+                    tab = .inbox
+                }
+            }
             if let fixture = ProcessInfo.processInfo.environment["PELICAN_FIXTURE_URL"] {
                 Button("Add fixture article", systemImage: "link") {
                     addLink(fixture)
