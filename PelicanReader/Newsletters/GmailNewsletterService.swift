@@ -111,6 +111,16 @@ final class GmailNewsletterService {
         }
     }
 
+    func senderDomain(_ identity: GmailNewsletterID) async throws -> String? {
+        let revision = sessionRevision
+        guard !isAuthorizing, account?.id == identity.accountID,
+              let credentials = try await refreshedCredentials(),
+              credentials.account.id == identity.accountID else { throw GmailAuthorizationError.wrongAccount }
+        let domain = try await client.senderDomain(identity, accessToken: credentials.accessToken)
+        guard sessionRevision == revision else { throw CancellationError() }
+        return domain
+    }
+
     func rehydrate(sourceID: String) async throws -> ImportedNewsletter {
         guard let identity = GmailNewsletterID(sourceID: sourceID), identity.accountID != "synthetic" else {
             throw NewsletterImportError.missingBody

@@ -53,6 +53,9 @@ private struct LibraryTabs: View {
     @State private var newsletterTasks: [UUID: Task<Void, Never>] = [:]
     @State private var newsletterFailures: [UUID: String] = [:]
     @State private var clearedNewsletters: Set<UUID> = []
+    @AppStorage("saveNewsletterImages") private var saveNewsletterImages = true
+    @State private var senderIconsPending = false
+    @State private var senderIcons: Task<Void, Never>?
     @State private var newsletterRefresh: Task<Void, Never>?
     @State private var reader: OpenArticle?
     @State private var browser: BrowserRequest?
@@ -99,6 +102,14 @@ private struct LibraryTabs: View {
             for await connected in ConnectionUpdates.stream() {
                 networkPathAvailable = connected
             }
+        }
+        .onChange(of: saveNewsletterImages) { _, enabled in
+            if enabled { scheduleSenderIcons() } else { senderIcons?.cancel(); senderIcons = nil }
+        }
+        .onChange(of: gmail.account?.id) { previous, _ in
+            guard previous != nil else { return }
+            senderIcons?.cancel()
+            senderIcons = nil
         }
         .onChange(of: hasConnection) { _, connected in
             queue.setNetworkAvailable(connected && scenePhase != .background, in: store)
@@ -622,6 +633,7 @@ private struct LibraryTabs: View {
                 let item = try await gmail.rehydrate(sourceID: sourceID)
                 try Task.checkCancellation()
                 try store.store(item.snapshot, for: id, replacing: true)
+                scheduleSenderIcons()
                 if !store.isCached(id) { newsletterFailures[id] = "The offline storage limit is full." }
             } catch is CancellationError {
                 return
@@ -731,9 +743,27 @@ private struct LibraryTabs: View {
             newsletterRequests.insert(article.id)
         }
         resumeNewsletterCopies()
+        scheduleSenderIcons()
+    }
+
+    private func scheduleSenderIcons() {
+        guard saveNewsletterImages, hasConnection,
+              scenePhase == .active, let account = gmail.account else { return }
+        guard senderIcons == nil else { senderIconsPending = true; return }
+        senderIcons = Task {
+            defer { if !Task.isCancelled { senderIcons = nil } }
+            repeat {
+                senderIconsPending = false
+                await store.refreshSenderIcons(accountID: account.id, canContinue: {
+                    hasConnection && saveNewsletterImages && gmail.account?.id == account.id
+                }, lookup: gmail.senderDomain, fetch: { await SenderFavicon.fetch(domain: $0) })
+            } while senderIconsPending && !Task.isCancelled
+        }
     }
 
     private func cancelNewsletterWork() {
+        senderIcons?.cancel()
+        senderIcons = nil
         newsletterRefresh?.cancel()
         newsletterRefresh = nil
         gmail.cancelRefresh()
@@ -792,10 +822,11 @@ struct SourceBadge: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 11).fill(Color(hue: hue, saturation: 0.32, brightness: 0.9))
             if let icon, let image = UIImage(data: icon) {
+                RoundedRectangle(cornerRadius: 11).fill(.white)
                 Image(uiImage: image).resizable().scaledToFit().padding(7)
             } else {
+                RoundedRectangle(cornerRadius: 11).fill(Color(hue: hue, saturation: 0.32, brightness: 0.9))
                 Text(initials).lineLimit(1).minimumScaleFactor(0.65)
                     .font(.system(size: initials.count > 1 ? 16 : 19, weight: .bold, design: .rounded))
                     .foregroundStyle(Color(hue: hue, saturation: 0.68, brightness: 0.35))

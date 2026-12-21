@@ -123,6 +123,27 @@ struct GmailNewsletterClient {
         return result
     }
 
+    // Older saved entries lack the From domain. Recover only that header, never
+    // the body, attachments or labels, and do not expand the import window.
+    func senderDomain(_ identity: GmailNewsletterID, accessToken: String) async throws -> String? {
+        struct Envelope: Decodable {
+            struct Payload: Decodable { let headers: [GmailMessage.Part.Header]? }
+            let id: String
+            let payload: Payload
+        }
+        let url = Self.root.appendingPathComponent("messages")
+            .appendingPathComponent(try Self.pathComponent(identity.messageID))
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        components.queryItems = [
+            URLQueryItem(name: "format", value: "metadata"),
+            URLQueryItem(name: "metadataHeaders", value: "From"),
+            URLQueryItem(name: "fields", value: "id,payload(headers)")
+        ]
+        let envelope: Envelope = try await get(components.url!, token: accessToken)
+        guard envelope.id == identity.messageID else { throw Failure.invalidMessageID }
+        return NewsletterContent.senderDomain(headers: envelope.payload.headers)
+    }
+
     func message(
         _ identity: GmailNewsletterID, accessToken: String, checkActive: @MainActor () throws -> Void = {}
     ) async throws -> ImportedNewsletter {

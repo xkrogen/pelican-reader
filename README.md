@@ -47,7 +47,7 @@ Choose the **PelicanReader** scheme, select an iPhone simulator and press **⌘R
 ## Sign-ins and privacy
 
 - **Publishers** — Use **Settings → Add Login** to sign in directly on a site you subscribe to. The live browser and capture worker share that session. Saved pages open in an isolated reader. An expired session may require a fresh login.
-- **Newsletters** — Optional Gmail integration uses your own iOS OAuth client. It requests read-only Gmail access and imports the last seven days from a label you choose. You can disable external newsletter images.
+- **Newsletters** — Optional Gmail integration uses your own iOS OAuth client. It requests read-only Gmail access and imports the last seven days from a label you choose. The newsletter image setting also controls fetching favicons from sender websites. Cached icons remain available offline.
 - **Network activity** — Capturing content contacts its hosts. A remote image URL may identify its recipient. Tapping a link while online can contact the destination for its title before you choose an action.
 - **Storage** — The default cache limit is 1 GB. Export a library backup from Settings to keep links, titles, read state and newsletter identifiers. Backups exclude downloaded content and login sessions. Keep exports private.
 

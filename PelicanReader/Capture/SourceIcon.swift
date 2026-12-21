@@ -4,12 +4,21 @@ import UniformTypeIdentifiers
 
 enum SourceIcon {
     static func normalized(_ data: Data) -> Data? {
+        normalized(data, maximumAspectRatio: nil)
+    }
+
+    static func normalizedFavicon(_ data: Data) -> Data? {
+        normalized(data, maximumAspectRatio: 2)
+    }
+
+    private static func normalized(_ data: Data, maximumAspectRatio: Int?) -> Data? {
         guard data.count <= 5_000_000,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               (2...8192).contains(width), (2...8192).contains(height), width * height <= 25_000_000,
+              maximumAspectRatio.map({ max(width, height) <= min(width, height) * $0 }) ?? true,
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,

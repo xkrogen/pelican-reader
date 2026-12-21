@@ -3,6 +3,8 @@ import Foundation
 import Network
 
 enum NewsletterImageRequest {
+    static let pageHeadLimit = 128 * 1024
+
     static let download: NewsletterOfflineImages.Download = { url in
         guard var url = eligible(url.absoluteString) else { return nil }
         for _ in 0..<3 {
@@ -22,22 +24,28 @@ enum NewsletterImageRequest {
 
     // Use the same address checks and pinned, credential-free transport as remote images.
     static func pageHead(_ initial: URL) async -> Data? {
+        await pageHeadResponse(initial, allowLocalFixture: true)?.data
+    }
+
+    static func pageHeadResponse(_ initial: URL, allowLocalFixture: Bool = false) async -> (url: URL, data: Data)? {
         var url = initial
         for _ in 0..<3 {
-            guard !Task.isCancelled, let target = previewTarget(url),
+            guard !Task.isCancelled, let target = previewTarget(url, allowLocalFixture: allowLocalFixture),
                   let response = await fetch(target, preview: true) else { return nil }
-            if let location = response.location, let next = URL(string: location, relativeTo: target) {
+            if let location = response.location {
+                guard let next = URL(string: location, relativeTo: target) else { return nil }
                 url = next.absoluteURL
             } else {
-                return response.data
+                guard let data = response.data else { return nil }
+                return (target, data)
             }
         }
         return nil
     }
 
-    static func previewTarget(_ url: URL) -> URL? {
+    static func previewTarget(_ url: URL, allowLocalFixture: Bool = true) -> URL? {
         #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.arguments.contains("-enable-test-fixtures"),
+        if allowLocalFixture, ProcessInfo.processInfo.arguments.contains("-enable-test-fixtures"),
            url.absoluteString == "http://127.0.0.1:8765/public-preview" { return url }
         #endif
         let address = url.absoluteString.removingPercentEncoding ?? url.absoluteString
@@ -275,7 +283,7 @@ enum NewsletterImageRequest {
                 header = message
             }
             if preview {
-                let maxBytes = 131072
+                let maxBytes = pageHeadLimit
                 let head = chunked ? decodeChunks(buffer, limit: maxBytes, partial: true) : Data(buffer.prefix(maxBytes))
                 guard let head else { return nil }
                 if complete || length == buffer.count || buffer.count >= maxBytes ||

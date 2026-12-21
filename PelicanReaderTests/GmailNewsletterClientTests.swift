@@ -195,3 +195,21 @@ func gmailMessageResponse(_ url: URL) -> (Data, URLResponse) {
     let id = url.lastPathComponent
     return gmailResponse(url, #"{"id":"\#(id)","payload":{"mimeType":"text/plain","body":{"data":"SGVsbG8"}}}"#)
 }
+
+extension GmailNewsletterClientTests {
+    @Test func backfillFetchesOnlyFromHeader() async throws {
+        let client = GmailNewsletterClient(execute: { request in
+            let url = try #require(request.url)
+            #expect(url.host == "gmail.googleapis.com")
+            #expect(url.path == "/gmail/v1/users/me/messages/demo")
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            #expect(items.contains(.init(name: "format", value: "metadata")))
+            #expect(items.contains(.init(name: "metadataHeaders", value: "From")))
+            #expect(items.contains(.init(name: "fields", value: "id,payload(headers)")))
+            return gmailResponse(url, #"{"id":"demo","payload":{"headers":[{"name":"From","value":"Daily <editor@news.example.org>"}]}}"#)
+        })
+        let identity = GmailNewsletterID(accountID: "fixture", messageID: "demo")
+        let domain = try await client.senderDomain(identity, accessToken: "fixture")
+        #expect(domain == "news.example.org")
+    }
+}

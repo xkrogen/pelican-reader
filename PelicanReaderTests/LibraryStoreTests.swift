@@ -245,3 +245,67 @@ final class LibraryStoreTests: XCTestCase {
         )
     }
 }
+
+extension LibraryStoreTests {
+    @MainActor
+    func testSenderIconsMigrateOnceAndShareCacheWithoutChangingMessages() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = try makeStore(at: root)
+        let page = PageSnapshot(data: Data("Saved text".utf8), originalURL: URL(string: "https://example.invalid/newsletter")!,
+                                title: "Morning", format: .html,
+                                readingMetadata: .init(publishedAt: nil, text: "Saved text", sourceName: "Daily"))
+        for id in ["first", "second"] {
+            try original.saveNewsletter(sourceID: "gmail:4:demo:" + id, snapshot: page)
+        }
+        let first = try XCTUnwrap(original.articles.first)
+        try original.markOpened(first.id)
+        let metadata = root.appending(path: "metadata/Library.json")
+        var document = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: metadata)) as? [String: Any])
+        var entries = try XCTUnwrap(document["articles"] as? [[String: Any]])
+        for i in entries.indices { entries[i]["newsletterCacheVersion"] = 2 }
+        document["articles"] = entries
+        try JSONSerialization.data(withJSONObject: document).write(to: metadata)
+        let obsolete = root.appending(path: "snapshots/\(first.id.uuidString).icon.png")
+        try Data("broken legacy banner".utf8).write(to: obsolete)
+
+        let store = try makeStore(at: root)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: obsolete.path))
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32)).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(x: 8, y: 8, width: 16, height: 16))
+        }
+        var lookups = 0
+        var fetches = 0
+        func refresh(_ library: LibraryStore, account: String = "demo", enabled: Bool = true) async {
+            await library.refreshSenderIcons(accountID: account, canContinue: { enabled }, lookup: { identity in
+                XCTAssertEqual(identity.accountID, "demo")
+                lookups += 1
+                return "news.example.org"
+            }, fetch: { domain in
+                XCTAssertEqual(domain, "news.example.org")
+                fetches += 1
+                return image.pngData()
+            })
+        }
+        await refresh(store, account: "other")
+        await refresh(store, enabled: false)
+        XCTAssertEqual(lookups, 0)
+        await refresh(store)
+        let reopened = try makeStore(at: root)
+        await refresh(reopened)
+        XCTAssertEqual(lookups, 2)
+        XCTAssertEqual(fetches, 1)
+        for article in reopened.articles {
+            XCTAssertNotNil(reopened.sourceIcon(for: article))
+            XCTAssertEqual(try reopened.readSnapshot(for: article.id), page)
+            XCTAssertEqual(article.isRead, article.id == first.id)
+        }
+        try reopened.delete(first.id)
+        let remaining = try XCTUnwrap(reopened.articles.first)
+        XCTAssertNotNil(reopened.sourceIcon(for: remaining))
+        try reopened.clearSnapshots(.all)
+        XCTAssertEqual(reopened.cacheUsageBytes, 0)
+        XCTAssertTrue(reopened.articles.allSatisfy { reopened.sourceIcon(for: $0) == nil })
+    }
+}

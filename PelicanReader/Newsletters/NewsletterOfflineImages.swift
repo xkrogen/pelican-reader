@@ -31,7 +31,6 @@ enum NewsletterOfflineImages {
     private struct ImageReference {
         let choices: [URL]
         let allowsDownload: Bool
-        var isLogo = false
         let replace: (String) -> Void
     }
 
@@ -109,8 +108,7 @@ enum NewsletterOfflineImages {
                 reference.replace(address)
             }
         }
-        let logo = visible.lazy.filter(\.isLogo).flatMap(\.choices).compactMap { saved[$0]?.image.data }.first.flatMap(SourceIcon.normalized)
-        return try archive(document, resources: Array(saved.values), original: snapshot, icon: logo)
+        return try archive(document, resources: Array(saved.values), original: snapshot)
     }
 
     private static func references(in root: xmlNodePtr?) -> ([ImageReference], Bool) {
@@ -155,10 +153,7 @@ enum NewsletterOfflineImages {
                     if !urls.isEmpty {
                         // Localize a hidden desktop or mobile copy too when the visible copy
                         // already downloaded the same asset. Hidden nodes don't initiate requests.
-                        let label = [property(current, "alt"), property(current, "class"), property(current, "id")]
-                            .compactMap { $0 }.joined(separator: " ")
-                        let isLogo = label.range(of: #"(?i)\b(?:logo|logotype)\b"#, options: .regularExpression) != nil
-                        references.append(ImageReference(choices: urls, allowsDownload: canCapture, isLogo: isLogo) { address in
+                        references.append(ImageReference(choices: urls, allowsDownload: canCapture) { address in
                             if name == "img" { xmlSetProp(current, "src", address) }
                             if name == "source" || srcset != nil { xmlSetProp(current, "srcset", address) }
                         })
@@ -310,7 +305,7 @@ enum NewsletterOfflineImages {
     }
 
     private static func archive(
-        _ document: htmlDocPtr, resources: [(address: String, image: OfflinePageResource)], original: PageSnapshot, icon: Data?
+        _ document: htmlDocPtr, resources: [(address: String, image: OfflinePageResource)], original: PageSnapshot
     ) throws -> PageSnapshot {
         var bytes: UnsafeMutablePointer<xmlChar>?
         var count: Int32 = 0
@@ -330,6 +325,6 @@ enum NewsletterOfflineImages {
         ]
         let data = try PropertyListSerialization.data(fromPropertyList: archive, format: .binary, options: 0)
         return PageSnapshot(data: data, originalURL: original.originalURL, title: original.title, format: .webArchive,
-                            readingMetadata: original.readingMetadata?.withIcon(icon))
+                            readingMetadata: original.readingMetadata)
     }
 }

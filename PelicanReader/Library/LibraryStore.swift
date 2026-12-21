@@ -80,21 +80,30 @@ final class LibraryStore {
     private var document: LibraryDocument
     private var sizes: [UUID: Int] = [:]
     private var icons: [UUID: Data] = [:]
+    private var senderIcons: [String: Data] = [:]
+    @ObservationIgnored private var retryAfter: [String: Date] = [:]
     private var iconByHost: [String: Data] = [:]
     private let metadataURL: URL
     private let snapshotDirectory: URL
 
     var articles: [LibraryArticle] { document.articles }
     func sourceIcon(for article: LibraryArticle) -> Data? {
+        if article.newsletterID != nil {
+            return article.readingMetadata?.senderDomain.flatMap { senderIcons[$0] }
+        }
         if let icon = icons[article.id] { return icon }
-        guard article.newsletterID == nil, let host = article.sourceURL.host()?.lowercased() else { return nil }
+        guard let host = article.sourceURL.host()?.lowercased() else { return nil }
         return iconByHost[host]
     }
 
     private func indexIconHosts() {
         iconByHost.removeAll()
-        for article in articles where article.newsletterID == nil {
-            if let icon = icons[article.id], let host = article.sourceURL.host()?.lowercased() {
+        senderIcons.removeAll()
+        for article in articles {
+            guard let icon = icons[article.id] else { continue }
+            if article.newsletterID != nil {
+                if let domain = article.readingMetadata?.senderDomain { senderIcons[domain] = icon }
+            } else if let host = article.sourceURL.host()?.lowercased() {
                 iconByHost[host] = icon
             }
         }
@@ -259,7 +268,10 @@ final class LibraryStore {
 
     private func writeSnapshot(_ snapshot: PageSnapshot, for id: UUID) throws {
         let data = try PropertyListEncoder().encode(snapshot)
-        let icon = snapshot.readingMetadata?.icon.flatMap(SourceIcon.normalized)
+        let isNewsletter = articles.first { $0.id == id }?.newsletterID != nil
+        let icon = isNewsletter
+            ? snapshot.readingMetadata?.senderDomain.flatMap { senderIcons[$0] }
+            : snapshot.readingMetadata?.icon.flatMap(SourceIcon.normalized)
         let totalSize = data.count + (icon?.count ?? 0)
         guard totalSize <= cacheLimitBytes else { throw LibraryError.snapshotTooLarge }
         if isCached(id) {
@@ -279,7 +291,7 @@ final class LibraryStore {
         sizes[id] = data.count + (icons[id]?.count ?? 0)
         try trimCache()
         try update(id) { article in
-            if article.newsletterID != nil { article.newsletterCacheVersion = 2 }
+            if article.newsletterID != nil { article.newsletterCacheVersion = 3 }
             article.title = snapshot.title
             if let metadata = snapshot.readingMetadata {
                 article.readingMetadata = metadata.withIcon(nil)
@@ -403,16 +415,81 @@ final class LibraryStore {
         document = next
     }
 
+    // Share lookups by domain, but keep each offline copy independently
+    // usable when another message is deleted or evicted.
+    func refreshSenderIcons(
+        accountID: String,
+        canContinue: () -> Bool,
+        lookup: (GmailNewsletterID) async throws -> String?,
+        fetch: (String) async -> Data?
+    ) async {
+        var attempted = Set<String>()
+        for item in articles.sorted(by: { $0.displayDate > $1.displayDate }) {
+            guard !Task.isCancelled, canContinue() else { return }
+            guard let source = item.newsletterID, let identity = GmailNewsletterID(sourceID: source),
+                  identity.accountID == accountID, isCached(item.id),
+                  let current = articles.first(where: { $0.id == item.id }) else { continue }
+            var domain = current.readingMetadata?.senderDomain
+            if current.newsletterCacheVersion == 2 {
+                do {
+                    domain = try await lookup(identity)
+                } catch GmailNewsletterClient.Failure.httpStatus(404) {
+                    domain = nil
+                } catch {
+                    // Stop the migration on transient errors, including Gmail rate limits.
+                    return
+                }
+                guard !Task.isCancelled, canContinue() else { return }
+                guard isCached(item.id), articles.first(where: { $0.id == item.id })?.newsletterCacheVersion == 2 else { continue }
+                do {
+                    try update(item.id) {
+                        let metadata = $0.readingMetadata ?? PageReadingMetadata(publishedAt: nil, text: nil)
+                        $0.readingMetadata = metadata.withSenderDomain(domain)
+                        $0.newsletterCacheVersion = 3
+                    }
+                } catch { return }
+            }
+            guard let domain, icons[item.id] == nil, cacheUsageBytes < cacheLimitBytes else { continue }
+            let icon: Data
+            if let cached = senderIcons[domain] {
+                icon = cached
+            } else {
+                guard (retryAfter[domain] ?? .distantPast) < Date(),
+                      attempted.insert(domain).inserted else { continue }
+                let result = await fetch(domain)
+                guard !Task.isCancelled, canContinue() else { return }
+                guard let data = result, let image = SourceIcon.normalizedFavicon(data) else {
+                    retryAfter[domain] = Date().addingTimeInterval(6 * 3600)
+                    continue
+                }
+                icon = image
+            }
+            guard icons[item.id] == nil, let size = sizes[item.id], icon.count <= cacheLimitBytes - cacheUsageBytes,
+                  articles.first(where: { $0.id == item.id })?.readingMetadata?.senderDomain == domain else { continue }
+            do {
+                try icon.write(to: iconFile(for: item.id), options: .atomic)
+                sizes[item.id] = size + icon.count
+                icons[item.id] = icon
+                senderIcons[domain] = icon
+            } catch { continue }
+        }
+    }
+
     private func iconFile(for id: UUID) -> URL {
         snapshotDirectory.appending(path: id.uuidString).appendingPathExtension("icon.png")
     }
 
     private func loadIcons() throws {
         icons.removeAll()
+        // Version 2 stored arbitrary email banners in the same sidecar. Discard
+        // those without opening or rewriting the saved message.
+        let obsolete = Set(articles.filter {
+            $0.newsletterID != nil && ($0.newsletterCacheVersion ?? 0) < 3
+        }.map(\.id))
         for file in try FileManager.default.contentsOfDirectory(at: snapshotDirectory, includingPropertiesForKeys: [.fileSizeKey])
             where file.lastPathComponent.hasSuffix(".icon.png") {
             let name = String(file.lastPathComponent.dropLast(".icon.png".count))
-            guard let id = UUID(uuidString: name), sizes[id] != nil,
+            guard let id = UUID(uuidString: name), !obsolete.contains(id), sizes[id] != nil,
                   let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 100_000,
                   let bytes = try? Data(contentsOf: file), bytes.count == size else {
                 try? FileManager.default.removeItem(at: file)

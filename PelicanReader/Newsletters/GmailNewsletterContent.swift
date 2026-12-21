@@ -171,7 +171,8 @@ struct NewsletterContent {
             snapshot: PageSnapshot(data: Data(document.utf8), originalURL: url, title: title, format: .html,
                                    readingMetadata: PageReadingMetadata(publishedAt: nil,
                                                                         text: plain ?? html.flatMap(NewsletterOfflineImages.readableText),
-                                                                        sourceName: sender, receivedAt: received))
+                                                                        sourceName: sender, receivedAt: received,
+                                                                        senderDomain: Self.senderDomain(headers: message.payload.headers)))
         )
     }
 
@@ -184,6 +185,27 @@ struct NewsletterContent {
         let snapshot = try await NewsletterOfflineImages.capture(in: newsletter.snapshot, download: download,
                                                                 checkActive: checkActive)
         return ImportedNewsletter(sourceID: newsletter.sourceID, snapshot: snapshot)
+    }
+
+    static func senderDomain(headers: [GmailMessage.Part.Header]?) -> String? {
+        let from = headers?.filter { $0.name.caseInsensitiveCompare("From") == .orderedSame }
+        guard from?.count == 1 else { return nil }
+        return senderDomain(from?.first?.value)
+    }
+
+    // Accept a single unambiguous mailbox, never an address embedded in a display name.
+    static func senderDomain(_ from: String?) -> String? {
+        guard let from else { return nil }
+        let value = from.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pattern = #"^(?:(?:"[^"\r\n]*"|[^<>",\r\n]+)?\s*<)?([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+)@([A-Za-z0-9.-]+)>?$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
+              let domainRange = Range(match.range(at: 2), in: value) else { return nil }
+        // Angle brackets must be paired; reject lists and malformed headers.
+        guard value.contains("<") == value.hasSuffix(">") else { return nil }
+        let domain = String(value[domainRange]).lowercased()
+        guard let url = NewsletterImageRequest.eligible("https://\(domain)/"), url.host == domain else { return nil }
+        return domain
     }
 
     private static func senderName(_ from: String?) -> String? {

@@ -72,7 +72,7 @@ struct GmailSettingsSection: View {
             Text("Gmail newsletters")
         } footer: {
             if service.isConfigured {
-                Text("Pelican Reader saves messages with this Gmail label from the last seven days. Newsletters already saved stay in your library. Saving external images contacts their hosts during downloads and can signal an email open. Known tracking pixels are blocked. Turning this off keeps existing pictures.")
+                Text("Pelican Reader saves messages with this Gmail label from the last seven days. Newsletters already saved stay in your library. Saving images also fetches site icons from sender domains. Image requests contact external hosts and can signal an email open. Known tracking pixels are blocked. Turning this off keeps existing pictures.")
             }
         }
         .onChange(of: label) { _, value in draftLabel = value }
@@ -80,7 +80,7 @@ struct GmailSettingsSection: View {
             Button("Continue with Google", action: connect)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Google grants Gmail read access. Pelican Reader uses it to find this label, download matching newsletters, and restore your saved copies. To save pictures offline, Pelican contacts image hosts, which may reveal that a message was downloaded. Newsletter titles and senders, recovery IDs, and reading status may be included in iPhone backups and in library backups you export through Files.")
+            Text("Google grants Gmail read access. Pelican Reader uses it to find this label, download matching newsletters, and restore your saved copies. To save pictures offline, Pelican contacts sender websites for icons and external image hosts, which may reveal that a message was downloaded. Newsletter titles and senders, recovery IDs, and reading status may be included in iPhone backups and in library backups you export through Files.")
         }
         .confirmationDialog("Disconnect Gmail?", isPresented: $confirmsDisconnect, titleVisibility: .visible) {
             Button("Disconnect Gmail", role: .destructive) { Task { await service.disconnect() } }
