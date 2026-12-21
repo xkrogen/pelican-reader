@@ -192,8 +192,11 @@ final class PelicanReaderUITests: XCTestCase {
         app.launch()
         app.tabBars.buttons["Settings"].tap()
         XCTAssertTrue(app.buttons["Add Login"].waitForExistence(timeout: 5))
-        app.swipeUp()
-        app.swipeUp()
+        let built = app.staticTexts["Built"]
+        for _ in 0..<4 where !built.exists { app.swipeUp() }
+        XCTAssertTrue(built.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Published"].exists)
+        XCTAssertTrue(app.staticTexts["Version"].exists)
         XCTAssertFalse(app.staticTexts["Test fixtures"].exists)
         XCTAssertFalse(app.buttons["Import sample newsletter"].exists)
         XCTAssertFalse(app.buttons["Add fixture article"].exists)

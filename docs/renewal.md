@@ -6,6 +6,14 @@ A per-user Mac LaunchAgent checks hourly and on login. It starts trying to renew
 
 The Mac must be awake with your user logged in, Xcode signed in, signing keys accessible, Apple reachable and the paired phone reachable by Xcode. Use a connection that Xcode recognizes. Remote access and unattended renewal with the Mac locked are unverified. The job never launches Pelican, deletes the app, or asks for Apple credentials. If iOS reports a running Reader or Share process without requiring a passcode, the job defers installation. A suspended app may also trigger this check. Lock the phone or close Pelican if that happens repeatedly.
 
+## Check the installed version
+
+Scroll to **Pelican Reader** at the bottom of Settings. Version includes the short Git revision. Published is the commit timestamp, which stays the same when that revision is renewed. Built is the time Xcode packaged the app, which can precede installation. Dates use the phone’s local time.
+
+Signing expires and Time remaining use the earlier expiry of the app and Share extension profiles. Rebuilding may reuse a profile. If either embedded profile is missing or unreadable, the app shows no countdown. Simulators have no signing deadline.
+
+The app target runs `Config/BuildInfo.sh` on each build. Git expands `Config/Revision.txt` in commit archives through `.gitattributes`, so the renewal source retains its identity without a checkout. A source copy without Git metadata or an archive stamp shows an unavailable publication date.
+
 ## Status and controls
 
 ```sh

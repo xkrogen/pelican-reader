@@ -523,6 +523,7 @@ private struct LibraryTabs: View {
                 testFixtures
             }
             #endif
+            VersionSection()
         }
         .navigationTitle("Settings")
         .sheet(isPresented: $addingPublisher) {

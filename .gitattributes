@@ -1,0 +1,2 @@
+# Preserve version identity in git archive snapshots used by automatic renewal.
+Config/Revision.txt export-subst
