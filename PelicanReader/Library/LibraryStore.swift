@@ -9,6 +9,7 @@ struct LibraryArticle: Codable, Identifiable, Equatable {
     var title: String
     let addedAt: Date
     var lastOpenedAt: Date?
+    var readingProgress: Double?
     var isRead: Bool
     var isArchived: Bool
     let newsletterID: String?
@@ -336,6 +337,13 @@ final class LibraryStore {
             article.resolvedURL = snapshot.originalURL
         }
         indexIconHosts()
+    }
+
+    func setReadingProgress(_ progress: Double, for id: UUID) throws {
+        guard progress.isFinite, let article = articles.first(where: { $0.id == id }) else { return }
+        let normalized = min(1, max(0, progress))
+        guard article.readingProgress != normalized else { return }
+        try update(id) { $0.readingProgress = normalized }
     }
 
     func markOpened(_ id: UUID) throws {

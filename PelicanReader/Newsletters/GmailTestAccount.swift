@@ -35,9 +35,11 @@ final class GmailTestAccount: GmailAuthorization {
                 else { throw URLError(.badURL) }
                 json = #"{"messages":[{"id":"fixture-issue"}]}"#
             case "/gmail/v1/users/me/messages/fixture-issue":
-                let body = Data("A newsletter from the Gmail API fixture.".utf8).base64EncodedString()
+                let paragraphs = (1...24).map { "<p>Dispatch \($0) from the harbor. Today the fishing boats returned before sunrise.</p>" }
+                let html = "<p>A newsletter from the Gmail API fixture.</p>" + paragraphs.joined() + "<p>End of dispatches</p>"
+                let body = Data(html.utf8).base64EncodedString()
                 json = """
-                {"id":"fixture-issue","payload":{"mimeType":"text/plain",
+                {"id":"fixture-issue","payload":{"mimeType":"text/html",
                 "headers":[{"name":"Subject","value":"From Gmail to Pelican"}],
                 "body":{"data":"\(body)"}}}
                 """

@@ -8,6 +8,7 @@ final class InteractiveOfflineReplay: NSObject, WKNavigationDelegate, WKUIDelega
     var onLink: ((URL) -> Void)?
     var onReady: (() -> Void)?
     var onFailure: (() -> Void)?
+    var onAnchor: (() -> Void)?
 
     private let server = OfflineLoopbackServer()
     private let originalURL: URL
@@ -155,6 +156,7 @@ final class InteractiveOfflineReplay: NSObject, WKNavigationDelegate, WKUIDelega
         if action.targetFrame?.isMainFrame == true, action.sourceFrame.isMainFrame,
            action.navigationType == .linkActivated, url.fragment != nil,
            url.deletingFragment == entryURL.deletingFragment {
+            onAnchor?()
             decisionHandler(.allow)
             return
         }
@@ -239,6 +241,8 @@ struct InteractiveOfflineReader: UIViewRepresentable {
     let onReady: () -> Void
     let onFailure: () -> Void
     var onScroll: ((ReadingChrome) -> Void)? = nil
+    var initialProgress: Double = 0
+    var onProgress: ((Double) -> Void)? = nil
 
     @MainActor
     final class Coordinator {
@@ -256,6 +260,7 @@ struct InteractiveOfflineReader: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let coordinator = context.coordinator
         coordinator.scrollObserver.attach(to: coordinator.replay.webView.scrollView, insets: scrollInsets)
+        coordinator.scrollObserver.beginDocument(at: initialProgress)
         coordinator.task = Task { [weak coordinator] in
             guard let replay = coordinator?.replay else { return }
             do {
@@ -263,23 +268,43 @@ struct InteractiveOfflineReader: UIViewRepresentable {
             } catch is CancellationError {
                 return
             } catch {
-                replay.onFailure?()
+                if !Task.isCancelled { replay.onFailure?() }
             }
         }
         return coordinator.replay.webView
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
-        context.coordinator.scrollObserver.onChange = onScroll
-        context.coordinator.scrollObserver.updateInsets(scrollInsets, in: view.scrollView)
-        context.coordinator.replay.onLink = onLink
-        context.coordinator.replay.onReady = onReady
-        context.coordinator.replay.onFailure = onFailure
+        let coordinator = context.coordinator
+        let scrollView = view.scrollView
+        coordinator.scrollObserver.onChange = onScroll
+        coordinator.scrollObserver.onProgress = onProgress
+        coordinator.scrollObserver.updateInsets(scrollInsets, in: scrollView)
+        coordinator.replay.onLink = onLink
+        coordinator.replay.onReady = { [weak coordinator, weak scrollView] in
+            if let scrollView {
+                coordinator?.scrollObserver.finishLoading(in: scrollView)
+            }
+            onReady()
+        }
+        coordinator.replay.onFailure = { [weak coordinator] in
+            coordinator?.scrollObserver.endDocument()
+            onFailure()
+        }
+        coordinator.replay.onAnchor = { [weak coordinator] in
+            coordinator?.scrollObserver.cancelRestoration()
+        }
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
         coordinator.task?.cancel()
+        coordinator.scrollObserver.endDocument()
         coordinator.scrollObserver.onChange = nil
+        coordinator.scrollObserver.onProgress = nil
+        coordinator.replay.onLink = nil
+        coordinator.replay.onReady = nil
+        coordinator.replay.onFailure = nil
+        coordinator.replay.onAnchor = nil
         coordinator.replay.stop()
     }
 }

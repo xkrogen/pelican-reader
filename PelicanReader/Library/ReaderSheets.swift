@@ -120,6 +120,7 @@ struct OpenArticle: Identifiable {
     let displayTitle: String
     let snapshot: PageSnapshot
     let archived: Bool
+    let readingProgress: Double
 }
 
 struct BrowserSheet: View {
@@ -218,6 +219,34 @@ struct BrowserSheet: View {
     }
 }
 
+// Keep scroll samples out of SwiftUI state and coalesce library writes while moving.
+@MainActor
+private final class ReadingCheckpoint {
+    private(set) var latest: Double?
+    private var pending: Task<Void, Never>?
+    private var deadline = ContinuousClock.now
+
+    func record(_ progress: Double, save: @escaping (Double) -> Void) {
+        latest = progress
+        deadline = .now + .milliseconds(600)
+        guard pending == nil else { return }
+        pending = Task { [weak self] in
+            while let deadline = self?.deadline, deadline > .now {
+                do { try await Task.sleep(until: deadline, clock: .continuous) }
+                catch { return }
+            }
+            if !Task.isCancelled { self?.flush(save) }
+        }
+    }
+
+    func flush(_ save: (Double) -> Void) {
+        guard let pending, let latest else { return }
+        pending.cancel()
+        self.pending = nil
+        save(latest)
+    }
+}
+
 struct ArticleSheet: View {
     private struct SelectedLink: Identifiable {
         let url: URL
@@ -241,6 +270,7 @@ struct ArticleSheet: View {
     let isOnline: Bool
     let savedTitle: (URL) -> String?
     let onReady: () -> Void
+    let onProgress: (Double) -> Void
     let onSaveLink: (URL) throws -> Void
     let onCorruptCopy: () -> Void
     let onFetchCopy: () -> Void
@@ -256,6 +286,8 @@ struct ArticleSheet: View {
     @State private var linkNotice: String?
     @State private var saveError: String?
     @State private var chrome = ReadingChrome()
+    @State private var checkpoint = ReadingCheckpoint()
+    @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .headline) private var titleHeight: CGFloat = 48
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -296,6 +328,10 @@ struct ArticleSheet: View {
                     .accessibilityHidden(!showsControls)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showsControls)
             }
+        }
+        .onDisappear { checkpoint.flush(onProgress) }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { checkpoint.flush(onProgress) }
         }
         .sheet(item: $link, onDismiss: {
             presentedDestination = nextDestination
@@ -364,14 +400,18 @@ struct ArticleSheet: View {
             InteractiveOfflineReader(bundle: bundle, originalURL: article.snapshot.originalURL,
                                      scrollInsets: insets, onLink: selectLink, onReady: onReady,
                                      onFailure: { changeCopy(toStatic: true) },
-                                     onScroll: updateChrome)
+                                     onScroll: updateChrome,
+                                     initialProgress: checkpoint.latest ?? article.readingProgress,
+                                     onProgress: recordProgress)
         } else {
             OfflineReaderView(snapshot: article.snapshot, scrollInsets: insets, onLink: selectLink,
                               onReady: onReady, onCorruptArchive: {
                                   damagedCopy = true
                                   chrome = ReadingChrome()
                                   onCorruptCopy()
-                              }, onScroll: updateChrome)
+                              }, onScroll: updateChrome,
+                              initialProgress: checkpoint.latest ?? article.readingProgress,
+                              onProgress: recordProgress)
         }
     }
 
@@ -430,6 +470,10 @@ struct ArticleSheet: View {
                                action: @escaping () -> Void) -> some View {
         ActionIcon(title: title, symbol: icon, action: action)
             .accessibilityIdentifier(identifier)
+    }
+
+    private func recordProgress(_ progress: Double) {
+        checkpoint.record(progress, save: onProgress)
     }
 
     private func updateChrome(_ chrome: ReadingChrome) {

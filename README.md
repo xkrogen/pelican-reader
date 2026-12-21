@@ -28,6 +28,8 @@ Pelican keeps a reading list and a cache of downloaded pages on your device. It 
 2. Open Pelican while connected. Once the download finishes, look for **Available offline** before you disconnect.
 3. Read the saved page. Tap a link to see its address and available title. Swipe up for a live preview or choose **Save**, **Open**, **Copy** or **Share**. Hold an action icon to see its name. Scroll back up to reveal the reader controls.
 
+Pelican remembers where you left off in each article and newsletter. A thin bar under the title and details shows your position. Marking an article unread keeps your place.
+
 Filter the library by age, read status and source. Source counts update as you narrow the list. Keep newsletters and links together or split them into **Inbox** and **Saved**.
 
 ## Run it locally

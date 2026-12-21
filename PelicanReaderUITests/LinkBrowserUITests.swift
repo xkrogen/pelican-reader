@@ -2,6 +2,50 @@ import XCTest
 
 final class LinkBrowserUITests: XCTestCase {
     @MainActor
+    func testSavedArticleRestoresReadingPositionAfterRelaunch() async throws {
+        guard (try? await URLSession.shared.data(from: URL(string: "http://127.0.0.1:8765/health")!)) != nil else {
+            throw XCTSkip("Start Scripts/fixture_server.py for the reading progress test.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-library-test-id", UUID().uuidString, "-enable-test-fixtures"]
+        app.launch()
+        app.buttons["Add link"].tap()
+        let address = app.textFields["URL"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        address.tap()
+        address.typeText("http://127.0.0.1:8765/start")
+        app.buttons["Save link"].tap()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
+                                                   "The Last Light at Harbor Point", "Available offline")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 50))
+        row.tap()
+        let reader = app.webViews.firstMatch
+        XCTAssertTrue(reader.waitForExistence(timeout: 20))
+        let marker = reader.staticTexts["A record made by hand"].firstMatch
+        XCTAssertTrue(marker.waitForExistence(timeout: 45))
+        let start = reader.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+        let end = reader.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32))
+        for _ in 0..<5 where !marker.isHittable {
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        XCTAssertTrue(marker.isHittable, "The article midpoint should be visible before closing")
+        let previousY = marker.frame.midY
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        let percent = try XCTUnwrap((row.value as? String)?.split(separator: "%").first.flatMap { Int($0) })
+        XCTAssertTrue((1...99).contains(percent), "Expected partial reading progress, got \(percent)%")
+        row.tap()
+        XCTAssertTrue(marker.waitForExistence(timeout: 20))
+        XCTAssertTrue(marker.wait(for: \.isHittable, toEqual: true, timeout: 15),
+                      "The reader should restore the visible article content")
+        XCTAssertEqual(marker.frame.midY, previousY, accuracy: 30)
+    }
+
+    @MainActor
     func testLinkPreviewAndAuthenticatedOpenUseBrowserSession() async throws {
         guard (try? await URLSession.shared.data(from: URL(string: "http://127.0.0.1:8765/health")!)) != nil else {
             throw XCTSkip("Start Scripts/fixture_server.py for the link browser test.")

@@ -154,9 +154,15 @@ struct ReadingChrome: Equatable {
 @MainActor
 final class ReadingScrollObserver: NSObject, UIScrollViewDelegate {
     var onChange: ((ReadingChrome) -> Void)?
+    var onProgress: ((Double) -> Void)?
     private var chrome = ReadingChrome()
     private var directionAnchor: CGFloat = 0
-    private var updatingInsets = false
+    private var adjustingOffset = false
+    private var documentReady = false
+    private var pendingProgress: Double?
+    private var lastReportedProgress: Double?
+    private var layoutObservations: [NSKeyValueObservation] = []
+    private var scrollingToTop = false
 
     func attach(to scrollView: UIScrollView, insets: UIEdgeInsets) {
         scrollView.contentInsetAdjustmentBehavior = .never
@@ -169,21 +175,117 @@ final class ReadingScrollObserver: NSObject, UIScrollViewDelegate {
     func updateInsets(_ insets: UIEdgeInsets, in scrollView: UIScrollView) {
         guard scrollView.contentInset != insets else { return }
         let wasAtTop = scrollView.contentOffset.y <= -scrollView.contentInset.top + 1
-        updatingInsets = true
-        defer { updatingInsets = false }
+        adjustingOffset = true
+        defer { adjustingOffset = false }
         scrollView.contentInset = insets
         if wasAtTop {
             scrollView.contentOffset.y = -insets.top
         }
+        if documentReady && pendingProgress != nil {
+            scheduleRestoration(in: scrollView)
+        }
+    }
+
+    func beginDocument(at progress: Double) {
+        endDocument()
+        pendingProgress = progress.isFinite ? min(1, max(0, progress)) : 0
+    }
+
+    func finishLoading(in scrollView: UIScrollView) {
+        documentReady = true
+        guard pendingProgress != nil else { return }
+
+        // WebKit can resize the page after navigation finishes, especially
+        // when scripts hydrate the interactive copy. Follow the saved fraction
+        // through layout changes until the reader takes control.
+        layoutObservations = [
+            scrollView.observe(\.contentSize, options: [.old, .new]) { [weak self] view, change in
+                if change.oldValue?.height != change.newValue?.height {
+                    self?.scheduleRestoration(in: view)
+                }
+            },
+            scrollView.observe(\.bounds, options: [.old, .new]) { [weak self] view, change in
+                if change.oldValue?.height != change.newValue?.height {
+                    self?.scheduleRestoration(in: view)
+                }
+            }
+        ]
+        restorePosition(in: scrollView)
+        scheduleRestoration(in: scrollView)
+    }
+
+    func endDocument() {
+        documentReady = false
+        cancelRestoration()
+        lastReportedProgress = nil
+        scrollingToTop = false
+    }
+
+    func cancelRestoration() {
+        pendingProgress = nil
+        layoutObservations.removeAll()
+    }
+
+    private nonisolated func scheduleRestoration(in scrollView: UIScrollView) {
+        Task { @MainActor [weak self, weak scrollView] in
+            guard let scrollView else { return }
+            self?.restorePosition(in: scrollView)
+        }
+    }
+
+    private func restorePosition(in scrollView: UIScrollView) {
+        guard documentReady, let pendingProgress,
+              scrollView.bounds.height > 0, scrollView.contentSize.height > 0 else { return }
+        if scrollView.isTracking {
+            cancelRestoration()
+            return
+        }
+        let (range, _) = scrollMetrics(in: scrollView)
+        let top = scrollView.adjustedContentInset.top
+        let target = CGFloat(pendingProgress) * range - top
+        adjustingOffset = true
+        scrollView.contentOffset.y = target
+        adjustingOffset = false
+        updateChrome(offset: scrollMetrics(in: scrollView).offset, range: range, topInset: top)
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        cancelRestoration()
+        scrollingToTop = false
+    }
+
+    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        cancelRestoration()
+        scrollingToTop = scrollMetrics(in: scrollView).offset > 0
+        return true
+    }
+
+    func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+        if scrollingToTop {
+            reportProgress(offset: 0, range: scrollMetrics(in: scrollView).range)
+        }
+        scrollingToTop = false
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard !updatingInsets else { return }
-        let insets = scrollView.adjustedContentInset
-        let range = max(0, scrollView.contentSize.height - scrollView.bounds.height + insets.top + insets.bottom)
-        let offset = min(range, max(0, scrollView.contentOffset.y + insets.top))
+        guard !adjustingOffset else { return }
+        let (range, offset) = scrollMetrics(in: scrollView)
+        if documentReady && (scrollView.isDragging || scrollView.isDecelerating || scrollingToTop) {
+            cancelRestoration()
+            reportProgress(offset: offset, range: range)
+        }
+        updateChrome(offset: offset, range: range, topInset: scrollView.adjustedContentInset.top)
+    }
+
+    private func updateChrome(offset: CGFloat, range: CGFloat, topInset: CGFloat) {
+        let titleProgress = min(1, offset / max(1, topInset))
+        if pendingProgress != nil {
+            directionAnchor = offset
+            updateChrome(ReadingChrome(titleProgress: titleProgress))
+            return
+        }
         var next = chrome
-        next.titleProgress = min(1, offset / max(1, insets.top))
+        next.titleProgress = titleProgress
         if offset <= 20 || offset >= range - 24 {
             next.controlsVisible = true
             directionAnchor = offset
@@ -200,10 +302,28 @@ final class ReadingScrollObserver: NSObject, UIScrollViewDelegate {
                 directionAnchor = offset
             }
         }
-        if next != chrome {
-            chrome = next
-            onChange?(next)
-        }
+        updateChrome(next)
+    }
+
+    private func scrollMetrics(in scrollView: UIScrollView) -> (range: CGFloat, offset: CGFloat) {
+        let insets = scrollView.adjustedContentInset
+        let range = max(0, scrollView.contentSize.height - scrollView.bounds.height + insets.top + insets.bottom)
+        let offset = min(range, max(0, scrollView.contentOffset.y + insets.top))
+        return (range, offset)
+    }
+
+    private func reportProgress(offset: CGFloat, range: CGFloat) {
+        guard documentReady, range > 0 else { return }
+        let progress = Double(offset / range)
+        guard progress != lastReportedProgress else { return }
+        lastReportedProgress = progress
+        onProgress?(progress)
+    }
+
+    private func updateChrome(_ next: ReadingChrome) {
+        guard next != chrome else { return }
+        chrome = next
+        onChange?(next)
     }
 }
 
@@ -214,6 +334,8 @@ struct OfflineReaderView: UIViewRepresentable {
     var onReady: (() -> Void)? = nil
     var onCorruptArchive: (() -> Void)? = nil
     var onScroll: ((ReadingChrome) -> Void)? = nil
+    var initialProgress: Double = 0
+    var onProgress: ((Double) -> Void)? = nil
 
     @MainActor
     final class Coordinator {
@@ -255,6 +377,7 @@ struct OfflineReaderView: UIViewRepresentable {
         coordinator.replay.onLoadError = { [weak coordinator, weak label, weak webView] in
             webView?.isHidden = true
             label?.isHidden = false
+            coordinator?.scrollObserver.endDocument()
             coordinator?.scrollObserver.onChange?(ReadingChrome())
         }
         return container
@@ -284,13 +407,21 @@ struct OfflineReaderView: UIViewRepresentable {
             }
         }
         coordinator.scrollObserver.onChange = onScroll
-        coordinator.scrollObserver.updateInsets(scrollInsets, in: coordinator.replay.webView.scrollView)
+        coordinator.scrollObserver.onProgress = onProgress
+        let scrollView = coordinator.replay.webView.scrollView
+        coordinator.scrollObserver.updateInsets(scrollInsets, in: scrollView)
         coordinator.replay.onLink = onLink
-        coordinator.replay.onReady = onReady
+        coordinator.replay.onReady = { [weak coordinator, weak scrollView] in
+            if let scrollView {
+                coordinator?.scrollObserver.finishLoading(in: scrollView)
+            }
+            onReady?()
+        }
         coordinator.onCorruptArchive = onCorruptArchive
         guard coordinator.snapshot != snapshot else { return }
         coordinator.snapshot = snapshot
         coordinator.loadTask?.cancel()
+        coordinator.scrollObserver.beginDocument(at: initialProgress)
         coordinator.replay.stopLoading()
         coordinator.errorLabel.isHidden = true
         coordinator.replay.webView.isHidden = false
@@ -306,17 +437,20 @@ struct OfflineReaderView: UIViewRepresentable {
                     coordinator?.onCorruptArchive?()
                 }
             } catch {
-                replay.onLoadError?()
+                if !Task.isCancelled { replay.onLoadError?() }
             }
         }
     }
 
     static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
         coordinator.loadTask?.cancel()
+        coordinator.scrollObserver.endDocument()
+        coordinator.scrollObserver.onProgress = nil
         coordinator.replay.stopLoading()
         coordinator.replay.onVideo = nil
         coordinator.replay.onLink = nil
         coordinator.replay.onReady = nil
+        coordinator.replay.onLoadError = nil
         coordinator.onCorruptArchive = nil
         coordinator.scrollObserver.onChange = nil
     }

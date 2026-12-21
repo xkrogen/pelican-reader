@@ -43,7 +43,19 @@ final class GmailImportUITests: XCTestCase {
             format: "label CONTAINS %@", "A newsletter from the Gmail API fixture."
         )).firstMatch
         XCTAssertTrue(body.waitForExistence(timeout: 45), "The reader did not display the saved Gmail body")
+        let last = reader.staticTexts["End of dispatches"].firstMatch
+        XCTAssertTrue(last.waitForExistence(timeout: 10))
+        XCTAssertFalse(last.isHittable)
+        for _ in 0..<6 where !last.isHittable { reader.swipeUp() }
+        XCTAssertTrue(last.isHittable)
+        reader.swipeUp()
         app.buttons["reader-archive"].tap()
+        app.tabBars.buttons["Archive"].tap()
+        XCTAssertTrue(title.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(title.firstMatch.value as? String, "100% read")
+        title.firstMatch.tap()
+        XCTAssertTrue(last.wait(for: \.isHittable, toEqual: true, timeout: 20))
+        app.buttons["reader-close"].tap()
         app.tabBars.buttons["Settings"].tap()
         let split = app.switches["split-inbox"]
         for _ in 0..<4 where !split.isHittable { app.swipeDown() }

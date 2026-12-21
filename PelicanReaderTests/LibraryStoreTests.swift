@@ -4,6 +4,33 @@ import UIKit
 
 final class LibraryStoreTests: XCTestCase {
     @MainActor
+    func testReadingProgressPersistsIndependentlyForLinksAndNewsletters() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore(at: root)
+        let url = try XCTUnwrap(URL(string: "https://example.test/progress"))
+        let link = try store.saveLink(url)
+        let copy = PageSnapshot(data: Data("text".utf8), originalURL: url, title: "Mail", format: .html)
+        try store.saveNewsletter(sourceID: "progress-mail", snapshot: copy)
+        let mail = try XCTUnwrap(store.articles.first(where: { $0.newsletterID != nil }))
+        XCTAssertNil(mail.readingProgress)
+        try store.setReadingProgress(0.4, for: link)
+        try store.setReadingProgress(2, for: mail.id)
+        try store.toggleArchive(mail.id)
+        try store.toggleRead(link)
+        try store.clearSnapshot(mail.id)
+        try store.saveNewsletter(sourceID: "progress-mail", snapshot: copy)
+        let reopened = try makeStore(at: root)
+        XCTAssertEqual(reopened.articles.first(where: { $0.id == link })?.readingProgress, 0.4)
+        XCTAssertEqual(reopened.articles.first(where: { $0.id == mail.id })?.readingProgress, 1)
+        try reopened.setReadingProgress(-1, for: link)
+        XCTAssertEqual(reopened.articles.first(where: { $0.id == link })?.readingProgress, 0)
+        try reopened.setReadingProgress(.nan, for: link)
+        try reopened.delete(link)
+        try reopened.setReadingProgress(0.5, for: link)
+    }
+
+    @MainActor
     func testDisplayTitleRemovesOnlyPublisherBranding() throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

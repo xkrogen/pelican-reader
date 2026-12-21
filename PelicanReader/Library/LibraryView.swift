@@ -138,6 +138,8 @@ private struct LibraryTabs: View {
                 store.articles.first { $0.newsletterID == nil && ($0.requestedURL == url || $0.sourceURL == url) && $0.title != url.host() && $0.title != url.absoluteString }?.displayTitle
             }, onReady: {
                 perform { try store.markOpened(article.id) }
+            }, onProgress: { progress in
+                perform { try store.setReadingProgress(progress, for: article.id) }
             }, onSaveLink: { url in
                 try saveLink(url)
             }, onCorruptCopy: {
@@ -386,6 +388,7 @@ private struct LibraryTabs: View {
 
     private func row(_ article: LibraryArticle) -> some View {
         let title = article.displayTitle
+        let progress = min(1, max(0, article.readingProgress ?? 0))
         return Button {
             if selecting {
                 if selected.contains(article.id) { selected.remove(article.id) } else { selected.insert(article.id) }
@@ -412,10 +415,25 @@ private struct LibraryTabs: View {
                             .accessibilityLabel(status(of: article))
                     }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
+                .overlay(alignment: .bottom) {
+                    if progress > 0 {
+                        GeometryReader { geometry in
+                            Capsule().fill(.secondary.opacity(0.12))
+                                .overlay(alignment: .leading) {
+                                    Capsule().fill(Color.accentColor.opacity(0.75))
+                                        .frame(width: geometry.size.width * progress)
+                                }
+                        }
+                        .frame(height: 2)
+                        .offset(y: 7)
+                        .accessibilityHidden(true)
+                    }
+                }
             }.padding(.vertical, 7).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(title), \(article.displaySource), \(article.isRead ? "Read" : "Unread"), \(status(of: article))")
+        .accessibilityValue(progress > 0 ? "\(Int((progress * 100).rounded()))% read" : "")
         .contextMenu { menu(article) }
         .swipeActions(edge: .trailing) {
             if !selecting {
@@ -632,7 +650,8 @@ private struct LibraryTabs: View {
     private func open(_ article: LibraryArticle) {
         perform {
             if let snapshot = try store.readSnapshot(for: article.id) {
-                reader = OpenArticle(id: article.id, displayTitle: article.displayTitle, snapshot: snapshot, archived: article.isArchived)
+                reader = OpenArticle(id: article.id, displayTitle: article.displayTitle, snapshot: snapshot,
+                                     archived: article.isArchived, readingProgress: article.readingProgress ?? 0)
             } else {
                 if article.isArchived || article.newsletterID != nil || queue.states[article.id] == nil {
                     fetchCopy(article)
