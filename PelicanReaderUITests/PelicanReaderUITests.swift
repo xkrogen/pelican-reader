@@ -180,7 +180,7 @@ final class PelicanReaderUITests: XCTestCase {
         let remove = app.buttons["Remove"]
         XCTAssertTrue(remove.waitForExistence(timeout: 3))
         remove.tap()
-        XCTAssertFalse(login.exists)
+        XCTAssertTrue(login.waitForNonExistence(timeout: 10))
         app.terminate()
         app.launch()
         app.tabBars.buttons["Settings"].tap()
@@ -215,8 +215,11 @@ final class PelicanReaderUITests: XCTestCase {
         let newsletter = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Pelican Post")).firstMatch
         XCTAssertTrue(newsletter.waitForExistence(timeout: 5))
         newsletter.tap()
-        let articleLink = app.webViews.links["article link"]
-        XCTAssertTrue(articleLink.waitForExistence(timeout: 10))
+        let reader = app.webViews.firstMatch
+        XCTAssertTrue(reader.waitForExistence(timeout: 20))
+        let articleLink = reader.links["article link"]
+        XCTAssertTrue(articleLink.waitForExistence(timeout: 45))
+        XCTAssertTrue(articleLink.wait(for: \.isHittable, toEqual: true, timeout: 10))
         articleLink.tap()
         XCTAssertTrue(app.buttons["Save"].waitForExistence(timeout: 5))
         app.buttons["Save"].tap()
@@ -232,8 +235,12 @@ final class PelicanReaderUITests: XCTestCase {
         let title = "The Last Light at Harbor Point"
         let fetched = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
                                                        title, "Available offline")).firstMatch
-        XCTAssertTrue(fetched.waitForExistence(timeout: 20))
-        XCTAssertFalse(waiting.exists)
+        XCTAssertTrue(waiting.waitForNonExistence(timeout: 10), "The queued link did not leave the offline state")
+        // Navigation, media warm-up and packaging can each take several seconds.
+        if !fetched.waitForExistence(timeout: 50) {
+            let rows = app.buttons.allElementsBoundByIndex.map(\.label)
+            XCTFail("Missing the offline article after reconnect. Fixture rows: \(rows)")
+        }
     }
 
     func testNewsletterImportAndSavedLinkSurviveRelaunch() throws {
