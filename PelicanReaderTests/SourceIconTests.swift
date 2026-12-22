@@ -10,12 +10,33 @@ final class SourceIconTests: XCTestCase {
             UIColor.red.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 200, height: 100))
         }
-        let icon = try XCTUnwrap(SourceIcon.normalized(try XCTUnwrap(image.pngData())))
-        let source = try XCTUnwrap(CGImageSourceCreateWithData(icon as CFData, nil))
+        let icon = try XCTUnwrap(SourceIcon.normalizedFavicon(try XCTUnwrap(image.pngData())))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(icon.data as CFData, nil))
         let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
-        XCTAssertLessThanOrEqual(try XCTUnwrap(properties[kCGImagePropertyPixelWidth] as? Int), 64)
-        XCTAssertLessThanOrEqual(try XCTUnwrap(properties[kCGImagePropertyPixelHeight] as? Int), 64)
-        XCTAssertNil(SourceIcon.normalized(Data("not an image".utf8)))
+        XCTAssertEqual(properties[kCGImagePropertyPixelWidth] as? Int, 84)
+        XCTAssertEqual(properties[kCGImagePropertyPixelHeight] as? Int, 42)
+        XCTAssertNil(SourceIcon.normalizedFavicon(Data("not an image".utf8)))
+    }
+
+    @MainActor
+    func testWebsiteFetchChoosesSharperIconAfterFirstSuccessfulDownload() async throws {
+        let first = try XCTUnwrap(URL(string: "https://example.org/first.png"))
+        let larger = try XCTUnwrap(URL(string: "https://example.org/favicon.ico"))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        func image(width: Int) throws -> Data {
+            let size = CGSize(width: width, height: width)
+            let rendered = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                UIColor.red.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+            }
+            return try XCTUnwrap(rendered.pngData())
+        }
+        let images = [first: try image(width: 16), larger: try image(width: 96)]
+        let result = await SourceIcon.fetch([first, larger], download: { url in
+            images[url].map { OfflinePageResource(data: $0, mimeType: "image/png") }
+        })
+        XCTAssertEqual(result.flatMap(SourceIcon.cachedFavicon)?.resolution, 84)
     }
 
     @MainActor

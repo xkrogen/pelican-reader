@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import WebKit
+import Combine
 
 struct BrowserRequest: Identifiable {
     let id = UUID()
@@ -123,9 +125,32 @@ struct OpenArticle: Identifiable {
     let readingProgress: Double
 }
 
+private struct BrowserControls: View {
+    @ObservedObject var browser: CaptureBrowser
+    @State private var canGoBack = false
+    @State private var canGoForward = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ActionIcon(title: "Back", symbol: "chevron.left") { browser.webView.goBack() }
+                .disabled(!canGoBack)
+            ActionIcon(title: "Forward", symbol: "chevron.right") { browser.webView.goForward() }
+                .disabled(!canGoForward)
+            ActionIcon(title: "Refresh", symbol: "arrow.clockwise") { browser.webView.reload() }
+                .disabled(browser.isLoading || browser.webView.url == nil)
+        }
+        .padding(4)
+        .libraryGlass(Capsule())
+        .padding(12)
+        .onReceive(browser.webView.publisher(for: \.canGoBack)) { canGoBack = $0 }
+        .onReceive(browser.webView.publisher(for: \.canGoForward)) { canGoForward = $0 }
+    }
+}
+
 struct BrowserSheet: View {
     let initialURL: URL?
     var readerPublishers: [PublisherLogin]?
+    var onSavePage: ((URL) throws -> Void)?
     var onSnapshot: ((PageSnapshot, URL?) throws -> Void)?
 
     @Environment(\.dismiss) private var dismiss
@@ -133,6 +158,7 @@ struct BrowserSheet: View {
     @State private var address = ""
     @State private var initialPageURL: URL?
     @State private var isCapturing = false
+    @State private var savedPage: URL?
     @State private var errorMessage: String?
 
     var body: some View {
@@ -155,6 +181,22 @@ struct BrowserSheet: View {
                 if browser.isLoading || isCapturing { ProgressView().frame(maxWidth: .infinity) }
                 Divider()
                 LiveWebView(browser: browser)
+                    .overlay(alignment: .bottomLeading) {
+                        BrowserControls(browser: browser).disabled(isCapturing)
+                    }
+                    .overlay(alignment: .top) {
+                        if let savedPage {
+                            Label("Page saved", systemImage: "bookmark.fill")
+                                .font(.subheadline.weight(.medium)).padding()
+                                .libraryGlass(Capsule()).padding(.top, 12)
+                                .allowsHitTesting(false)
+                                .task(id: savedPage) {
+                                    UIAccessibility.post(notification: .announcement, argument: "Page saved")
+                                    try? await Task.sleep(for: .seconds(3))
+                                    if !Task.isCancelled { self.savedPage = nil }
+                                }
+                        }
+                    }
                     .task(id: browser.isLoading) {
                         if !browser.isLoading { await PublisherSessionEvidence.shared.inspect(browser) }
                     }
@@ -163,12 +205,13 @@ struct BrowserSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done", systemImage: "checkmark") { dismiss() }
+                        .labelStyle(.iconOnly).actionHint("Done")
                 }
-                if onSnapshot != nil {
+                if onSavePage != nil || onSnapshot != nil {
                     ToolbarItem(placement: .primaryAction) {
-                        Button("Save Offline", action: capture)
-                            .accessibilityHint("Saves the current page for offline reading")
+                        Button("Save current page", systemImage: "bookmark", action: saveCurrentPage)
+                            .labelStyle(.iconOnly).actionHint("Save current page")
                             .disabled(browser.isLoading || browser.currentURL == nil || isCapturing)
                     }
                 }
@@ -178,6 +221,10 @@ struct BrowserSheet: View {
                     address = initialURL.absoluteString
                     browser.navigate(to: initialURL, readerPublishers: readerPublishers)
                 }
+            }
+            .onReceive(browser.webView.publisher(for: \.url, options: [.new]).removeDuplicates()) { url in
+                if let url { address = url.absoluteString }
+                if savedPage != url { savedPage = nil }
             }
             .onChange(of: browser.currentURL) { _, url in
                 if let url {
@@ -204,7 +251,17 @@ struct BrowserSheet: View {
         browser.navigate(to: url)
     }
 
-    private func capture() {
+    private func saveCurrentPage() {
+        if let onSavePage {
+            // Read WebKit at tap time. The address field can contain an unsubmitted
+            // edit, and a page can change its URL without a new navigation.
+            guard !browser.webView.isLoading, let url = browser.webView.url else { return }
+            do {
+                try onSavePage(url)
+                savedPage = url
+            } catch { errorMessage = error.localizedDescription }
+            return
+        }
         guard let onSnapshot else { return }
         isCapturing = true
         Task {
@@ -293,7 +350,7 @@ struct ArticleSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let titleMargin: CGFloat = 6
-    private let controlHeight: CGFloat = 50
+    private let controlHeight: CGFloat = 60
     private let controlPadding: CGFloat = 4
     private let controlMargin: CGFloat = 10
 
@@ -376,7 +433,7 @@ struct ArticleSheet: View {
         .sheet(item: $presentedDestination) { destination in
             switch destination {
             case let .browser(url):
-                BrowserSheet(initialURL: url, readerPublishers: publishers)
+                BrowserSheet(initialURL: url, readerPublishers: publishers, onSavePage: onSaveLink)
             case let .share(url):
                 ActivitySheet(url: url)
             }
@@ -417,9 +474,11 @@ struct ArticleSheet: View {
 
     private var titleBar: some View {
         HStack(spacing: 8) {
-            Button("Done") { dismiss() }
-                .font(.subheadline.weight(.semibold))
-                .frame(minHeight: 44)
+            Button("Done", systemImage: "checkmark") { dismiss() }
+                .labelStyle(.iconOnly)
+                .font(.title3.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44)
+                .actionHint("Done")
             Text(article.displayTitle)
                 .font(.headline)
                 .lineLimit(1)
@@ -436,8 +495,8 @@ struct ArticleSheet: View {
     }
 
     private var readingControls: some View {
-        HStack(spacing: 6) {
-            readingButton("Close", icon: "xmark", identifier: "reader-close") {
+        HStack(spacing: 12) {
+            readingButton("Close reader", icon: "checkmark", identifier: "reader-close") {
                 dismiss()
             }
             readingButton("Mark unread", icon: "envelope.badge", identifier: "reader-mark-unread") {
@@ -452,14 +511,14 @@ struct ArticleSheet: View {
             }
             if article.snapshot.interactive != nil && !damagedCopy {
                 ActionIcon(title: showStaticCopy ? "Interactive copy" : "Static copy",
-                           symbol: showStaticCopy ? "play.rectangle" : "doc.richtext") {
+                           symbol: showStaticCopy ? "play.rectangle" : "doc.richtext",
+                           symbolSize: 27, targetSize: controlHeight) {
                     changeCopy(toStatic: !showStaticCopy)
                 }
             }
         }
         .buttonStyle(.plain)
         .labelStyle(.iconOnly)
-        .font(.system(size: 20, weight: .semibold))
         .padding(.horizontal, 10)
         .padding(.vertical, controlPadding)
         .libraryGlass(Capsule())
@@ -468,7 +527,7 @@ struct ArticleSheet: View {
 
     private func readingButton(_ title: String, icon: String, identifier: String,
                                action: @escaping () -> Void) -> some View {
-        ActionIcon(title: title, symbol: icon, action: action)
+        ActionIcon(title: title, symbol: icon, symbolSize: 27, targetSize: controlHeight, action: action)
             .accessibilityIdentifier(identifier)
     }
 

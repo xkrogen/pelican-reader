@@ -58,20 +58,24 @@ struct PageReadingMetadata: Codable, Equatable, Sendable {
                 )?.content || content?.querySelector('time[itemprop="datePublished"]')?.dateTime;
                 // Use visible article text. Avoid counting navigation and document-wide boilerplate.
                 const site = document.querySelector('meta[property="og:site_name"], meta[name="application-name"]')?.content;
-                const icon = document.querySelector('link[rel~="icon" i], link[rel~="apple-touch-icon" i]')?.href || '';
-                return { site: site?.trim().slice(0, 100) || '', published: published || '', text: content?.innerText.slice(0, 250000) || '', icon };
+                const icons = Array.from(document.head?.querySelectorAll(
+                    'link[rel~="icon" i], link[rel~="apple-touch-icon" i], link[rel~="apple-touch-icon-precomposed" i]'
+                ) || []).slice(0, 4).map(link => link.href);
+                return { site: site?.trim().slice(0, 100) || '', published: published || '', text: content?.innerText.slice(0, 250000) || '', icons };
             })()
             """,
             in: nil, contentWorld: .defaultClient
-        ) as? [String: String]
+        ) as? [String: Any]
         guard let result else { return nil }
-        let date = result["published"].flatMap(Self.parsePublication)
+        let date = (result["published"] as? String).flatMap(Self.parsePublication)
         var urls: [URL] = []
-        if let value = result["icon"], let url = NewsletterImageRequest.eligible(value) { urls.append(url) }
+        for value in result["icons"] as? [String] ?? [] {
+            if let url = NewsletterImageRequest.eligible(value), !urls.contains(url) { urls.append(url) }
+        }
         if let page = webView.url, let root = URL(string: "/favicon.ico", relativeTo: page)?.absoluteURL,
            let url = NewsletterImageRequest.eligible(root.absoluteString), !urls.contains(url) { urls.append(url) }
         let icon = await SourceIcon.fetch(urls)
-        let metadata = Self(publishedAt: date, text: result["text"], sourceName: result["site"], icon: icon)
+        let metadata = Self(publishedAt: date, text: result["text"] as? String, sourceName: result["site"] as? String, icon: icon)
         return metadata.publishedAt == nil && metadata.wordCount == nil && metadata.sourceName?.isEmpty != false && metadata.icon == nil ? nil : metadata
     }
 

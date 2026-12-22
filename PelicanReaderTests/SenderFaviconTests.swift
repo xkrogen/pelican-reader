@@ -25,6 +25,15 @@ final class SenderFaviconTests: XCTestCase {
         }
     }
 
+    func testPublisherHostMatchesCommonWebsiteAndMailAliases() {
+        XCTAssertEqual(SenderFavicon.publisherHost(for: "WWW.Example.COM"), "example.com")
+        XCTAssertEqual(SenderFavicon.publisherHost(for: "email.example.com"), "example.com")
+        XCTAssertEqual(SenderFavicon.publisherHost(for: "news.example.co.uk"), "example.co.uk")
+        for host in ["press.example.com", "news.com.ai", "mail.substack.com", "news.team.substack.com"] {
+            XCTAssertEqual(SenderFavicon.publisherHost(for: host), host)
+        }
+    }
+
     @MainActor
     func testUsesAdvertisedIconRelativeToRedirectedHomepage() async throws {
         let finalPage = try XCTUnwrap(URL(string: "https://www.example.com/edition/"))
@@ -39,7 +48,7 @@ final class SenderFaviconTests: XCTestCase {
         let iconURL = "https://www.example.com/edition/assets/icon.png?a=1&b=2"
         let fixture = Fixture(
             pages: ["https://example.com/": (finalPage, Data(html.utf8))],
-            images: [iconURL: try png(width: 96, height: 96)]
+            images: [iconURL: try png(width: 96, height: 96, transparent: true)]
         )
         let result = await SenderFavicon.fetch(domain: "example.com", pageHead: { await fixture.page($0) },
                                                download: { await fixture.image($0) })
@@ -67,13 +76,34 @@ final class SenderFaviconTests: XCTestCase {
             "https://example.com/small.png": try png(width: 16, height: 16),
             "https://example.com/medium.png": try png(width: 32, height: 32),
             "https://example.com/misleading.png": try png(width: 16, height: 16),
-            "https://example.com/large.png": try png(width: 96, height: 96)
+            "https://example.com/large.png": try png(width: 96, height: 96, transparent: true)
         ])
         let result = await SenderFavicon.fetch(domain: "example.com", pageHead: { await fixture.page($0) },
                                                download: { await fixture.image($0) })
-        XCTAssertEqual(SourceIcon.faviconResolution(try XCTUnwrap(result)), 84)
+        XCTAssertEqual(result.flatMap(SourceIcon.cachedFavicon)?.resolution, 84)
         let requests = await fixture.requests
         XCTAssertEqual(requests, [page.absoluteString, "https://example.com/misleading.png", "https://example.com/large.png"])
+    }
+
+    @MainActor
+    func testContinuesPastLargeOpaqueTouchIconForDetailedTransparentFavicon() async throws {
+        let page = try XCTUnwrap(URL(string: "https://example.com/"))
+        let html = """
+        <html><head>
+          <link rel="apple-touch-icon" href="/touch.png" sizes="180x180">
+          <link rel="icon" href="/glyph.png" sizes="32x32">
+        </head></html>
+        """
+        let fixture = Fixture(pages: [page.absoluteString: (page, Data(html.utf8))], images: [
+            "https://example.com/touch.png": try png(width: 180, height: 180),
+            "https://example.com/glyph.png": try png(width: 32, height: 32, transparent: true),
+            "https://example.com/favicon.ico": try png(width: 16, height: 16, transparent: true)
+        ])
+        let result = await SenderFavicon.fetch(domain: "example.com", pageHead: { await fixture.page($0) },
+                                               download: { await fixture.image($0) })
+        let icon = try XCTUnwrap(result.flatMap(SourceIcon.cachedFavicon))
+        XCTAssertEqual(icon.resolution, 32)
+        XCTAssertTrue(icon.hasTransparentBackground)
     }
 
     @MainActor
@@ -92,8 +122,7 @@ final class SenderFaviconTests: XCTestCase {
         for frame in frames { ico.append(frame.png) }
         let source = try XCTUnwrap(CGImageSourceCreateWithData(ico as CFData, nil))
         XCTAssertEqual(CGImageSourceGetCount(source), 3)
-        let normalized = try XCTUnwrap(SourceIcon.normalizedFavicon(ico))
-        XCTAssertEqual(SourceIcon.faviconResolution(normalized), 84)
+        XCTAssertEqual(SourceIcon.normalizedFavicon(ico)?.resolution, 84)
     }
 
     @MainActor
@@ -109,7 +138,7 @@ final class SenderFaviconTests: XCTestCase {
         )
         let icon = await SenderFavicon.fetch(domain: "email.example.com", pageHead: { await fixture.page($0) },
                                              download: { await fixture.image($0) })
-        XCTAssertEqual(SourceIcon.faviconResolution(try XCTUnwrap(icon)), 32)
+        XCTAssertEqual(icon.flatMap(SourceIcon.cachedFavicon)?.resolution, 32)
         let requests = await fixture.requests
         XCTAssertEqual(requests, [
             "https://email.example.com/", "https://email.example.com/favicon.ico", "https://example.com/",
@@ -178,7 +207,7 @@ final class SenderFaviconTests: XCTestCase {
         }
         let result = await SenderFavicon.fetch(domain: "email.parentdata.org")
         let icon = try XCTUnwrap(result)
-        XCTAssertEqual(SourceIcon.faviconResolution(icon), 84)
+        XCTAssertEqual(SourceIcon.cachedFavicon(icon)?.resolution, 84)
         let attachment = XCTAttachment(image: try XCTUnwrap(UIImage(data: icon)))
         attachment.name = "ParentData sender favicon"
         attachment.lifetime = .keepAlways
@@ -186,13 +215,14 @@ final class SenderFaviconTests: XCTestCase {
     }
 
     @MainActor
-    private func png(width: Int, height: Int) throws -> Data {
+    private func png(width: Int, height: Int, transparent: Bool = false) throws -> Data {
         let size = CGSize(width: width, height: height)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
             UIColor.orange.setFill()
-            context.fill(CGRect(origin: .zero, size: size))
+            let bounds = CGRect(origin: .zero, size: size)
+            context.fill(transparent ? bounds.insetBy(dx: size.width / 4, dy: size.height / 4) : bounds)
         }
         return try XCTUnwrap(image.pngData())
     }

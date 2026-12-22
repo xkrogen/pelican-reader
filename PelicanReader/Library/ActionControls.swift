@@ -30,12 +30,14 @@ private struct ActionHint: ViewModifier {
 struct ActionIcon: View {
     let title: String
     let symbol: String
+    var symbolSize: CGFloat = 20
+    var targetSize: CGFloat = 50
     let action: () -> Void
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 20, weight: .semibold))
-                .frame(width: 50, height: 50)
+                .font(.system(size: symbolSize, weight: .semibold))
+                .frame(width: targetSize, height: targetSize)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

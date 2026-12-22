@@ -302,6 +302,107 @@ final class LibraryStoreTests: XCTestCase {
 
 extension LibraryStoreTests {
     @MainActor
+    func testSharperNewsletterIconReplacesLegacyWebsiteIconAcrossRelaunch() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore(at: root)
+        let url = try XCTUnwrap(URL(string: "https://www.example.org/article"))
+        let websiteID = try store.saveLink(url)
+        let lowResolution = try publisherIcon(width: 16, transparent: true)
+        try store.store(publisherSnapshot(url: url, icon: lowResolution), for: websiteID)
+        let website = try XCTUnwrap(store.articles.first)
+        let original = try XCTUnwrap(store.sourceIcon(for: website))
+        let newsletterURL = try XCTUnwrap(URL(string: "https://archive.example.net/message"))
+        try store.saveNewsletter(sourceID: "gmail:4:demo:first", snapshot: publisherSnapshot(
+            url: newsletterURL, senderDomain: "email.example.org"
+        ))
+        let newsletter = try XCTUnwrap(store.articles.first)
+        XCTAssertEqual(store.sourceIcon(for: newsletter), original)
+
+        let highResolution = try publisherIcon(width: 96, transparent: false)
+        await store.refreshSenderIcons(accountID: "demo", canContinue: { true }, lookup: { _ in nil }, fetch: { _ in highResolution })
+        let chosen = try XCTUnwrap(store.sourceIcon(for: newsletter))
+        XCTAssertEqual(SourceIcon.cachedFavicon(chosen)?.resolution, 84)
+        XCTAssertEqual(store.sourceIcon(for: website), chosen)
+
+        let reopened = try makeStore(at: root)
+        XCTAssertEqual(reopened.sourceIcon(for: newsletter), chosen)
+        XCTAssertEqual(reopened.sourceIcon(for: website), chosen)
+        try reopened.delete(newsletter.id)
+        XCTAssertEqual(reopened.sourceIcon(for: website), original)
+    }
+
+    @MainActor
+    func testTransparentWebsiteIconReplacesOpaqueNewsletterIconAcrossRelaunch() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore(at: root)
+        let newsletterURL = try XCTUnwrap(URL(string: "https://archive.example.net/message"))
+        try store.saveNewsletter(sourceID: "gmail:4:demo:first", snapshot: publisherSnapshot(
+            url: newsletterURL, senderDomain: "email.example.org"
+        ))
+        let newsletter = try XCTUnwrap(store.articles.first)
+        let opaqueIcon = try publisherIcon(width: 96, transparent: false)
+        await store.refreshSenderIcons(accountID: "demo", canContinue: { true }, lookup: { _ in nil }, fetch: { _ in opaqueIcon })
+        let opaque = try XCTUnwrap(store.sourceIcon(for: newsletter))
+        XCTAssertEqual(SourceIcon.cachedFavicon(opaque)?.resolution, 84)
+
+        let url = try XCTUnwrap(URL(string: "https://www.example.org/article"))
+        let websiteID = try store.saveLink(url)
+        let website = try XCTUnwrap(store.articles.first)
+        XCTAssertEqual(store.sourceIcon(for: website), opaque)
+        let glyph = try publisherIcon(width: 32, transparent: true)
+        try store.store(publisherSnapshot(url: url, icon: glyph), for: websiteID)
+        let chosen = try XCTUnwrap(store.sourceIcon(for: website))
+        XCTAssertEqual(SourceIcon.cachedFavicon(chosen)?.resolution, 32)
+        XCTAssertEqual(store.sourceIcon(for: newsletter), chosen)
+
+        let reopened = try makeStore(at: root)
+        XCTAssertEqual(reopened.sourceIcon(for: website), chosen)
+        XCTAssertEqual(reopened.sourceIcon(for: newsletter), chosen)
+        try reopened.saveNewsletter(sourceID: "gmail:4:demo:second", snapshot: publisherSnapshot(
+            url: newsletterURL, senderDomain: "news.example.org"
+        ))
+        let arrival = try XCTUnwrap(reopened.articles.first)
+        XCTAssertEqual(reopened.sourceIcon(for: arrival), chosen)
+
+        var fetches = 0
+        for _ in 0..<2 {
+            await reopened.refreshSenderIcons(accountID: "demo", canContinue: { true }, lookup: { _ in nil }, fetch: { _ in
+                fetches += 1
+                return opaqueIcon
+            })
+        }
+        XCTAssertEqual(fetches, 1, "An opaque candidate ranked below the cached glyph uses the cooldown.")
+        XCTAssertEqual(reopened.sourceIcon(for: newsletter), chosen)
+        try reopened.delete(websiteID)
+        XCTAssertEqual(reopened.sourceIcon(for: arrival), chosen)
+
+        try reopened.saveNewsletter(sourceID: "gmail:4:demo:unrelated", snapshot: publisherSnapshot(
+            url: url, senderDomain: "other.org"
+        ))
+        let unrelated = try XCTUnwrap(reopened.articles.first)
+        XCTAssertNil(reopened.sourceIcon(for: unrelated), "The sender's name and message URL do not identify the publisher.")
+    }
+
+    @MainActor
+    private func publisherIcon(width: Int, transparent: Bool) throws -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let bounds = CGRect(x: 0, y: 0, width: width, height: width)
+        let image = UIGraphicsImageRenderer(size: bounds.size, format: format).image { context in
+            UIColor.black.setFill()
+            context.fill(transparent ? bounds.insetBy(dx: bounds.width / 4, dy: bounds.height / 4) : bounds)
+        }
+        return try XCTUnwrap(image.pngData())
+    }
+
+    private func publisherSnapshot(url: URL, senderDomain: String? = nil, icon: Data? = nil) -> PageSnapshot {
+        PageSnapshot(data: Data("Saved text".utf8), originalURL: url, title: "Morning", format: .html,
+                     readingMetadata: .init(publishedAt: nil, text: "Saved text", sourceName: "Daily", icon: icon, senderDomain: senderDomain))
+    }
+
+    @MainActor
     func testImprovesLegacySenderIconWithoutEvictingOrChangingNewsletter() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -322,9 +423,9 @@ extension LibraryStoreTests {
             }
             return try XCTUnwrap(image.pngData())
         }
-        let legacy = try XCTUnwrap(SourceIcon.normalizedFavicon(png(16)))
+        let legacy = try XCTUnwrap(SourceIcon.normalizedFavicon(png(16))).data
         let improved = try png(96)
-        XCTAssertGreaterThan(try XCTUnwrap(SourceIcon.normalizedFavicon(improved)).count, legacy.count)
+        XCTAssertGreaterThan(try XCTUnwrap(SourceIcon.normalizedFavicon(improved)).data.count, legacy.count)
         for article in original.articles {
             let file = root.appending(path: "snapshots/\(article.id.uuidString).icon.png")
             try legacy.write(to: file)
@@ -361,7 +462,7 @@ extension LibraryStoreTests {
         await refresh(final, returning: nil)
         XCTAssertEqual(fetches, 3)
         let icon = try XCTUnwrap(final.sourceIcon(for: try XCTUnwrap(final.articles.first)))
-        XCTAssertEqual(SourceIcon.faviconResolution(icon), 84)
+        XCTAssertEqual(SourceIcon.cachedFavicon(icon)?.resolution, 84)
         XCTAssertEqual(final.cacheUsageBytes, usage + 2 * (icon.count - legacy.count))
         for article in final.articles {
             XCTAssertEqual(try final.readSnapshot(for: article.id), page)

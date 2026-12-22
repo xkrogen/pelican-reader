@@ -26,15 +26,14 @@ enum SenderFavicon {
         let deadline = ContinuousClock.now + .seconds(8)
         var visitedPages = Set<URL>()
         var attemptedIcons = Set<URL>()
-        var best: Data?
-        var bestResolution = 0
+        var best: SourceIcon.Favicon?
         for homepage in homepages {
             guard !Task.isCancelled, ContinuousClock.now < deadline else { break }
             guard visitedPages.insert(homepage).inserted else { continue }
             // A sender's bare domain may accept mail but never answer HTTPS.
             // Leave time for the next host, including its redirects and icon.
             let limit = homepage == homepages.last ? deadline : min(deadline, .now + .seconds(3))
-            let head = await before(limit) { await pageHead(homepage) }
+            let head = await SourceIcon.before(limit) { await pageHead(homepage) }
             let finalURL = head?.url ?? homepage
             // A redirect to the final fallback host consumes that candidate.
             // Give its icon the remaining budget even if the redirect was slow.
@@ -45,31 +44,13 @@ enum SenderFavicon {
             for icon in icons {
                 guard !Task.isCancelled, ContinuousClock.now < iconLimit else { break }
                 guard attemptedIcons.insert(icon).inserted else { continue }
-                guard let data = await before(iconLimit, { await download(icon)?.data }), !Task.isCancelled,
-                      let favicon = SourceIcon.normalizedFavicon(data) else { continue }
-                let resolution = SourceIcon.faviconResolution(favicon)
-                guard resolution > bestResolution else { continue }
-                if resolution >= SourceIcon.faviconPixelSize { return favicon }
+                guard let data = await SourceIcon.before(iconLimit, { await download(icon)?.data }), !Task.isCancelled,
+                      let favicon = SourceIcon.normalizedFavicon(data), favicon.rank > (best?.rank ?? 0) else { continue }
+                if favicon.isIdeal { return favicon.data }
                 best = favicon
-                bestResolution = resolution
             }
         }
-        return Task.isCancelled ? nil : best
-    }
-
-    private static func before<T: Sendable>(
-        _ deadline: ContinuousClock.Instant, _ request: @escaping @Sendable () async -> T?
-    ) async -> T? {
-        await withTaskGroup(of: T?.self) { group in
-            group.addTask { await request() }
-            group.addTask {
-                try? await Task.sleep(until: deadline, clock: .continuous)
-                return nil
-            }
-            let result = await group.next() ?? nil
-            group.cancelAll()
-            return result
-        }
+        return Task.isCancelled ? nil : best?.data
     }
 
     static func homepages(for domain: String) -> [URL] {
@@ -79,22 +60,33 @@ enum SenderFavicon {
             return url
         }
         guard let exact = homepage(host) else { return [] }
-        let labels = host.split(separator: ".")
-        guard let last = labels.last else { return [] }
-        let commonTLD = publisherTLDs.contains(String(last))
-        let uk = labels.suffix(2).elementsEqual(["co", "uk"])
-        if (labels.count == 2 && commonTLD) || (labels.count == 3 && uk) {
+        if isPublisherDomain(host) {
             guard let www = homepage("www." + host) else { return [exact] }
             return [exact, www]
         }
-        // Strip one familiar mail-only label on common publisher domains.
-        guard let first = labels.first, mailLabels.contains(String(first)) else { return [exact] }
-        let hasPublisherTLD = labels.count == 3 && commonTLD
-        let hasUKPublisherSuffix = labels.count == 4 && uk
-        guard hasPublisherTLD || hasUKPublisherSuffix else { return [exact] }
-        let publisher = labels.dropFirst().joined(separator: ".")
-        guard !sharedSuffixes.contains(publisher) else { return [exact] }
+        guard let publisher = publisherParent(of: host) else { return [exact] }
         return [exact] + [publisher, "www." + publisher].compactMap(homepage)
+    }
+
+    static func publisherHost(for domain: String) -> String {
+        let host = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let bare = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        return publisherParent(of: bare) ?? bare
+    }
+
+    private static func isPublisherDomain(_ host: String) -> Bool {
+        let labels = host.split(separator: ".")
+        if labels.count == 3 { return labels.suffix(2).elementsEqual(["co", "uk"]) }
+        guard labels.count == 2, let last = labels.last else { return false }
+        return publisherTLDs.contains(String(last))
+    }
+
+    private static func publisherParent(of host: String) -> String? {
+        // Strip one familiar mail-only label on common publisher domains.
+        guard let dot = host.firstIndex(of: "."), mailLabels.contains(String(host[..<dot])) else { return nil }
+        let publisher = String(host[host.index(after: dot)...])
+        guard isPublisherDomain(publisher), !sharedSuffixes.contains(publisher) else { return nil }
+        return publisher
     }
 
     private static func declaredIcons(in data: Data, relativeTo page: URL) -> [URL] {

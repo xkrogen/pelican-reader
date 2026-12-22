@@ -92,6 +92,41 @@ final class LinkBrowserUITests: XCTestCase {
         open.tap()
         XCTAssertTrue(app.navigationBars["Browser"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.webViews.staticTexts["The Last Light at Harbor Point"].firstMatch.waitForExistence(timeout: 20))
-        XCTAssertFalse(app.buttons["Save Offline"].exists)
+        // Navigate to a short, capturable fixture and exercise the browser history.
+        let browser = app.webViews
+        let chart = browser.links["Read the chart"].firstMatch
+        XCTAssertTrue(chart.waitForExistence(timeout: 15))
+        chart.tap()
+        let feature = browser.staticTexts["Charting the harbor"].firstMatch
+        XCTAssertTrue(feature.waitForExistence(timeout: 20))
+        let back = app.buttons["Back"]
+        XCTAssertTrue(back.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        back.tap()
+        XCTAssertTrue(browser.staticTexts["The Last Light at Harbor Point"].firstMatch.waitForExistence(timeout: 20))
+        let forward = app.buttons["Forward"]
+        XCTAssertTrue(forward.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        forward.tap()
+        XCTAssertTrue(feature.waitForExistence(timeout: 20))
+        browser.buttons["Show key"].firstMatch.tap()
+        XCTAssertTrue(browser.buttons["Hide key"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Refresh"].tap()
+        XCTAssertTrue(browser.buttons["Show key"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(feature.waitForExistence(timeout: 20))
+        app.buttons["Save current page"].tap()
+        XCTAssertTrue(app.staticTexts["Page saved"].waitForExistence(timeout: 10))
+        let website = app.textFields["Website URL"]
+        website.tap()
+        website.typeText("draft")
+        XCTAssertTrue((website.value as? String)?.contains("draft") == true)
+        let toolbar = app.navigationBars["Browser"]
+        toolbar.buttons["Done"].tap()
+        XCTAssertTrue(toolbar.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(reader.waitForExistence(timeout: 10))
+        app.buttons["Done"].tap()
+        let featureRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
+                                                           "Charting the harbor", "Available offline")).firstMatch
+        XCTAssertTrue(featureRow.waitForExistence(timeout: 50))
+        featureRow.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Charting the harbor"].firstMatch.waitForExistence(timeout: 20))
     }
 }

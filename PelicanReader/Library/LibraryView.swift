@@ -141,7 +141,7 @@ private struct LibraryTabs: View {
             }, onProgress: { progress in
                 perform { try store.setReadingProgress(progress, for: article.id) }
             }, onSaveLink: { url in
-                try saveLink(url)
+                try saveLink(url, restoreArchived: true)
             }, onCorruptCopy: {
                 perform { try store.clearSnapshot(article.id) }
             }, onFetchCopy: {
@@ -187,11 +187,11 @@ private struct LibraryTabs: View {
             .presentationDetents([.large])
         }
         .sheet(item: $browser) { request in
-            BrowserSheet(initialURL: request.url) { snapshot, initialPageURL in
+            BrowserSheet(initialURL: request.url, onSnapshot: { snapshot, initialPageURL in
                 // Only the original location or its initial redirect belongs to the saved entry.
                 let isOriginal = snapshot.originalURL == request.url || snapshot.originalURL == initialPageURL
                 try saveSnapshot(snapshot, for: isOriginal ? request.articleID : nil)
-            }
+            })
         }
         .alert("Pelican Reader", isPresented: Binding(
             get: { feedback != nil },
@@ -793,8 +793,11 @@ private struct LibraryTabs: View {
         perform { try saveLink(url) }
     }
 
-    private func saveLink(_ url: URL) throws {
+    private func saveLink(_ url: URL, restoreArchived: Bool = false) throws {
         let id = try store.saveLink(url)
+        if restoreArchived, store.articles.first(where: { $0.id == id })?.isArchived == true {
+            try store.moveToSaved(id)
+        }
         if let item = store.articles.first(where: { $0.id == id }), !item.isArchived {
             queue.enqueue(item, in: store)
         }

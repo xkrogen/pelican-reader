@@ -54,7 +54,8 @@ const observer = new IntersectionObserver(([entry]) => {
 observer.observe(detail);
 </script>
 """
-SESSION_ARTICLE = ARTICLE.replace('<p class="end-marker"', LAZY_MEDIA + '<p class="end-marker"', 1)
+SESSION_ARTICLE = ARTICLE.replace('<main>', '<main><a href="/feature">Read the chart</a>', 1)
+SESSION_ARTICLE = SESSION_ARTICLE.replace('<p class="end-marker"', LAZY_MEDIA + '<p class="end-marker"', 1)
 SESSION_GATE_ARTICLE = ARTICLE.split("<script>", 1)[0] + "</body></html>"
 
 FEATURE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
