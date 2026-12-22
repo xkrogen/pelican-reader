@@ -166,6 +166,9 @@ final class PelicanReaderUITests: XCTestCase {
         let app = isolatedApp()
         app.launch()
         app.tabBars.buttons["Settings"].tap()
+        XCTAssertTrue(app.staticTexts["Publisher websites"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Open browser"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Saved cookies don’t guarantee")).firstMatch.exists)
         app.buttons["Add Login"].tap()
         let address = app.textFields["publisher-login-address"]
         XCTAssertTrue(address.waitForExistence(timeout: 5))

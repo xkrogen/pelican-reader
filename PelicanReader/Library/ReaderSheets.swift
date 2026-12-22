@@ -50,9 +50,6 @@ struct PublisherLoginSheet: View {
                 if browser.isLoading { ProgressView().frame(maxWidth: .infinity) }
                 Divider()
                 LiveWebView(browser: browser)
-                    .task(id: browser.isLoading) {
-                        if !browser.isLoading { await PublisherSessionEvidence.shared.inspect(browser) }
-                    }
             }
             .navigationTitle("Add Login")
             .navigationBarTitleDisplayMode(.inline)
@@ -196,9 +193,6 @@ struct BrowserSheet: View {
                                     if !Task.isCancelled { self.savedPage = nil }
                                 }
                         }
-                    }
-                    .task(id: browser.isLoading) {
-                        if !browser.isLoading { await PublisherSessionEvidence.shared.inspect(browser) }
                     }
             }
             .navigationTitle("Browser")

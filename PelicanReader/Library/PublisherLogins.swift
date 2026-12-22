@@ -4,6 +4,25 @@ import WebKit
 
 struct PublisherLogin: Codable, Equatable, Identifiable {
     let url: URL
+    var metadata: Metadata?
+
+    struct Metadata: Codable, Equatable {
+        let title: String?
+        let icon: Data?
+
+        @MainActor
+        static func fetch(for login: PublisherLogin) async -> Self? {
+            // Only inspect the public homepage, never a signed-in page or identity provider.
+            guard let page = await NewsletterImageRequest.pageHeadResponse(login.url),
+                  !Task.isCancelled else { return nil }
+            let title = LinkPreviewHeader.title(page.data)
+            let icon = await SenderFavicon.fetch(domain: login.id, pageHead: { url in
+                if url == login.url || url == page.url { return page }
+                return await NewsletterImageRequest.pageHeadResponse(url)
+            }, download: NewsletterImageRequest.download)
+            return Self(title: title, icon: icon)
+        }
+    }
 
     var id: String {
         let host = url.host()!.lowercased()
@@ -22,7 +41,7 @@ struct PublisherLogin: Codable, Equatable, Identifiable {
         url = origin
     }
 
-    private enum CodingKeys: String, CodingKey { case url }
+    private enum CodingKeys: String, CodingKey { case url, metadata }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -32,6 +51,7 @@ struct PublisherLogin: Codable, Equatable, Identifiable {
                                                    debugDescription: "Invalid publisher URL")
         }
         self = login
+        metadata = try? container.decode(Metadata.self, forKey: .metadata)
     }
 }
 
@@ -62,7 +82,9 @@ struct PublisherWebsitesSection: View {
 
     var body: some View {
         Section {
-            Button("Open browser", systemImage: "safari") { openBrowser(nil) }
+            Text("Use Add Login to sign in on a publisher’s website. Pelican uses that browser session to open and save articles. Saved cookies don’t guarantee you’re still logged in. Removing a site doesn’t clear its cookies from the browser.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             ForEach(store.publisherLogins) { login in
                 Button { openBrowser(login.url) } label: {
                     PublisherWebsiteRow(login: login, hasCookies: cookieDomains.contains(login.id))
@@ -78,8 +100,6 @@ struct PublisherWebsitesSection: View {
             Button("Add Login", systemImage: "plus", action: addLogin)
         } header: {
             Text("Publisher websites")
-        } footer: {
-            Text("Use Add Login to sign in on a publisher’s website. Pelican uses that browser session to open and save articles. Status reflects the last page you visited. Cookies alone can’t confirm access. Removing a site leaves its cookies in the browser.")
         }
         .task { await refreshCookies() }
         .onChange(of: scenePhase) { _, phase in
@@ -104,68 +124,24 @@ struct PublisherWebsitesSection: View {
 private struct PublisherWebsiteRow: View {
     let login: PublisherLogin
     let hasCookies: Bool
-    @State private var icon: UIImage?
-    @State private var title: String?
 
     var body: some View {
         HStack(spacing: 12) {
-            if let icon {
+            if let data = login.metadata?.icon, let icon = UIImage(data: data) {
                 Image(uiImage: icon).resizable().scaledToFit().frame(width: 28, height: 28)
                     .padding(4).background(.white, in: RoundedRectangle(cornerRadius: 9))
             } else {
                 Image(systemName: "globe").frame(width: 24, height: 24)
             }
             VStack(alignment: .leading) {
-                Text(title ?? login.name).lineLimit(2)
-                if title != nil { Text(login.name).font(.caption).foregroundStyle(.secondary) }
-                Group {
-                    switch PublisherSessionEvidence.shared.signals[login.id] {
-                    case .signedIn:
-                        Label("Sign-in detected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                    case .signInRequired:
-                        Label("Sign-in required", systemImage: "xmark.circle.fill").foregroundStyle(.orange)
-                    case nil:
-                        Label(hasCookies ? "Cookies saved · Sign-in unknown" : "Sign-in unknown",
-                              systemImage: "questionmark.circle").foregroundStyle(.secondary)
-                    }
+                Text(login.metadata?.title ?? login.name).lineLimit(2)
+                if login.metadata?.title != nil { Text(login.name).font(.caption).foregroundStyle(.secondary) }
+                if hasCookies {
+                    Label("Cookies saved", systemImage: "checkmark.circle")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                .font(.caption).labelStyle(.titleAndIcon)
             }
         }
         .padding(.vertical, 4)
-        .task(id: login.id) {
-            async let imageData = SenderFavicon.fetch(domain: login.id)
-            async let head = NewsletterImageRequest.pageHeadResponse(login.url)
-            if let response = await head { title = LinkPreviewHeader.title(response.data) }
-            if let data = await imageData { icon = UIImage(data: data) }
-        }
-    }
-}
-
-/// Only observe a page the reader chose to load. A cookie alone cannot prove access.
-@MainActor @Observable
-final class PublisherSessionEvidence {
-    static let shared = PublisherSessionEvidence()
-    enum Signal { case signedIn, signInRequired }
-    private(set) var signals: [String: Signal] = [:]
-
-    func inspect(_ browser: CaptureBrowser) async {
-        let view = browser.webView
-        guard !browser.isLoading, let url = view.url,
-              let site = PublisherLogin(input: url.absoluteString) else { return }
-        let script = #"""
-        const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible";
-        const actions = [...document.querySelectorAll('a,button,[role=button]')].filter(visible);
-        if (actions.some(el => /^(log\s*out|sign\s*out)$/i.test((el.innerText || el.getAttribute('aria-label') || '').trim()))) return "in";
-        if ([...document.querySelectorAll('input[type=password]')].some(el => visible(el) && el.autocomplete === 'current-password')) return "out";
-        return "";
-        """#
-        let result = try? await view.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .defaultClient) as? String
-        var signal: Signal?
-        if result == "in" { signal = .signedIn }
-        else if result == "out" { signal = .signInRequired }
-        else if (try? await CaptureAccessGate.detect(in: view)) == .signIn { signal = .signInRequired }
-        guard !Task.isCancelled, view.url == url else { return }
-        signals[site.id] = signal
     }
 }

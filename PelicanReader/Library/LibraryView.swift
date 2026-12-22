@@ -104,6 +104,12 @@ private struct LibraryTabs: View {
                 networkPathAvailable = connected
             }
         }
+        // Fill missing entries on add, upgrade or reconnect, independent of Settings visits.
+        .task(id: hasConnection ? store.publisherLogins.map(\.url) : []) {
+            guard hasConnection else { return }
+            do { try await store.cachePublisherMetadata() }
+            catch { feedback = error.localizedDescription }
+        }
         .onChange(of: saveNewsletterImages) { _, enabled in
             if enabled { scheduleSenderIcons() } else { senderIcons?.cancel(); senderIcons = nil }
         }

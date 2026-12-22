@@ -217,9 +217,21 @@ final class LibraryStore {
 
     func rememberPublisher(_ login: PublisherLogin) throws {
         var logins = publisherLogins
+        guard !logins.contains(where: { $0.url == login.url }) else { return }
         logins.removeAll { $0.id == login.id }
         logins.append(login)
         try edit { $0.publisherLogins = logins.sorted { $0.name < $1.name } }
+    }
+
+    func cachePublisherMetadata(
+        fetch: (PublisherLogin) async -> PublisherLogin.Metadata? = { await PublisherLogin.Metadata.fetch(for: $0) }
+    ) async throws {
+        for login in publisherLogins where login.metadata == nil {
+            guard !Task.isCancelled else { return }
+            guard let metadata = await fetch(login), !Task.isCancelled,
+                  let index = publisherLogins.firstIndex(of: login) else { continue }
+            try edit { $0.publisherLogins?[index].metadata = metadata }
+        }
     }
 
     func removePublisher(_ login: PublisherLogin) throws {
