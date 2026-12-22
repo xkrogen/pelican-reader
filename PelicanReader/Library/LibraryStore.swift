@@ -121,11 +121,19 @@ final class LibraryStore {
         article.faviconHost.flatMap { publisherIcons[$0]?.data }
     }
 
+    func sourceIcon(for login: PublisherLogin) -> Data? {
+        publisherIcons[SenderFavicon.publisherHost(for: login.id)]?.data
+    }
+
     private func indexIconHosts() {
         publisherIcons.removeAll()
         for article in articles {
             guard let icon = icons[article.id], let host = article.faviconHost else { continue }
             indexPublisherIcon(icon, for: host)
+        }
+        for login in publisherLogins {
+            guard let icon = login.metadata?.icon.flatMap(SourceIcon.cachedFavicon) else { continue }
+            indexPublisherIcon(icon, for: SenderFavicon.publisherHost(for: login.id))
         }
     }
 
@@ -457,7 +465,9 @@ final class LibraryStore {
 
     private func commit(_ next: LibraryDocument) throws {
         try JSONEncoder().encode(next).write(to: metadataURL, options: .atomic)
+        let publishersChanged = document.publisherLogins != next.publisherLogins
         document = next
+        if publishersChanged { indexIconHosts() }
     }
 
     // Share lookups by domain, but keep each offline copy independently

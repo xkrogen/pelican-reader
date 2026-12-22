@@ -302,6 +302,41 @@ final class LibraryStoreTests: XCTestCase {
 
 extension LibraryStoreTests {
     @MainActor
+    func testPublisherLoginAndWebsiteShareBestIconAcrossRelaunchAndRemoval() async throws {
+        let login = try XCTUnwrap(PublisherLogin(input: "example.org"))
+        let url = try XCTUnwrap(URL(string: "https://www.example.org/article"))
+        let tile = try publisherIcon(width: 84, transparent: false)
+        let glyph = try publisherIcon(width: 32, transparent: true)
+        for loginWins in [false, true] {
+            let root = try makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let store = try makeStore(at: root)
+            let id = try store.saveLink(url)
+            let website = try XCTUnwrap(store.articles.first)
+            try store.rememberPublisher(login)
+            try await store.cachePublisherMetadata { _ in
+                .init(title: "Example", icon: loginWins ? glyph : tile)
+            }
+            XCTAssertEqual(store.sourceIcon(for: website), loginWins ? glyph : tile)
+            try store.store(publisherSnapshot(url: url, icon: loginWins ? tile : glyph), for: id)
+
+            let reopened = try makeStore(at: root)
+            for library in [store, reopened] {
+                let chosen = try XCTUnwrap(library.sourceIcon(for: login))
+                XCTAssertEqual(SourceIcon.cachedFavicon(chosen)?.resolution, 32)
+                XCTAssertEqual(library.sourceIcon(for: website), chosen)
+            }
+            if loginWins {
+                try reopened.removePublisher(login)
+            } else {
+                try reopened.delete(id)
+            }
+            let fallback = loginWins ? reopened.sourceIcon(for: website) : reopened.sourceIcon(for: login)
+            XCTAssertEqual(fallback.flatMap(SourceIcon.cachedFavicon)?.resolution, 84)
+        }
+    }
+
+    @MainActor
     func testSharperNewsletterIconReplacesLegacyWebsiteIconAcrossRelaunch() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

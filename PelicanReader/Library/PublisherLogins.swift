@@ -87,7 +87,8 @@ struct PublisherWebsitesSection: View {
                 .foregroundStyle(.secondary)
             ForEach(store.publisherLogins) { login in
                 Button { openBrowser(login.url) } label: {
-                    PublisherWebsiteRow(login: login, hasCookies: cookieDomains.contains(login.id))
+                    PublisherWebsiteRow(login: login, icon: store.sourceIcon(for: login),
+                                        hasCookies: cookieDomains.contains(login.id))
                 }
                 .accessibilityIdentifier(login.id)
                 .swipeActions {
@@ -123,16 +124,12 @@ struct PublisherWebsitesSection: View {
 
 private struct PublisherWebsiteRow: View {
     let login: PublisherLogin
+    let icon: Data?
     let hasCookies: Bool
 
     var body: some View {
         HStack(spacing: 12) {
-            if let data = login.metadata?.icon, let icon = UIImage(data: data) {
-                Image(uiImage: icon).resizable().scaledToFit().frame(width: 28, height: 28)
-                    .padding(4).background(.white, in: RoundedRectangle(cornerRadius: 9))
-            } else {
-                Image(systemName: "globe").frame(width: 24, height: 24)
-            }
+            SourceBadge(source: login.metadata?.title ?? login.name, icon: icon)
             VStack(alignment: .leading) {
                 Text(login.metadata?.title ?? login.name).lineLimit(2)
                 if login.metadata?.title != nil { Text(login.name).font(.caption).foregroundStyle(.secondary) }
