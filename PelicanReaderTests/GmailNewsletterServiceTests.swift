@@ -139,6 +139,30 @@ struct GmailNewsletterServiceTests {
         #expect(GoogleGmailAuthorization.validateClientID(client, registeredSchemes: ["com.googleusercontent.apps.other"]) == nil)
         #expect(GoogleGmailAuthorization.validateClientID(".apps.googleusercontent.com", registeredSchemes: ["com.googleusercontent.apps."]) == nil)
     }
+
+    @Test(arguments: [nil, "123-old.apps.googleusercontent.com"] as [String?])
+    func unboundOAuthSessionRequiresReconnect(storedClientID: String?) async throws {
+        let suite = "GmailNewsletterServiceTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(storedClientID, forKey: GoogleGmailAuthorization.storedClientIDKey)
+        let authorization = GoogleGmailAuthorization(
+            clientID: "123-new.apps.googleusercontent.com",
+            registeredSchemes: ["com.googleusercontent.apps.123-new"],
+            defaults: defaults,
+            googleSignIn: { preconditionFailure("Silent restore must never reach the SDK") }
+        )
+        let client = GmailNewsletterClient(execute: { _ in
+            preconditionFailure("An unbound Gmail session must never call the API")
+        })
+        let service = GmailNewsletterService(authorization: authorization, client: client)
+        #expect(service.isConfigured)
+        #expect(!service.hasStoredSession)
+        await service.refresh(label: "newsletters", shouldImport: { _ in true }) { _ in
+            Issue.record("An unbound Gmail session must never import a newsletter")
+        }
+        #expect(service.account == nil)
+    }
 }
 
 private func newsletterPollResponse(_ request: URLRequest) throws -> (Data, URLResponse) {

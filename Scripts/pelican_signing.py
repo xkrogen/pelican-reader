@@ -66,16 +66,17 @@ def _profile_matches(profile: dict, bundle_id: str, team: str, udid: str) -> boo
     )
 
 
-def inspect_app(app: Path, team: str, udid: str) -> dict[str, int]:
+def inspect_app(app: Path, team: str, udid: str, app_id: str = APP_ID) -> dict[str, int]:
     """Verify both bundles and return their profile expirations as UTC epoch seconds."""
     _tool(
         ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)],
         "App code signature verification failed.",
     )
     expirations = {}
+    app_group = f"group.{app_id}"
     for bundle, bundle_id, name in (
-        (app, APP_ID, "app"),
-        (app / "PlugIns/PelicanShare.appex", SHARE_ID, "share extension"),
+        (app, app_id, "app"),
+        (app / "PlugIns/PelicanShare.appex", f"{app_id}.Share", "share extension"),
     ):
         try:
             info = _read_plist((bundle / "Info.plist").read_bytes())
@@ -89,14 +90,14 @@ def inspect_app(app: Path, team: str, udid: str) -> dict[str, int]:
         ))
         if (
             not _identity_matches(signed, bundle_id, team)
-            or signed.get("com.apple.security.application-groups") != [APP_GROUP]
+            or signed.get("com.apple.security.application-groups") != [app_group]
         ):
             raise SigningError(f"Unexpected {name} signed entitlements.")
         profile = _profile(bundle / "embedded.mobileprovision")
         if not _profile_matches(profile, bundle_id, team, udid):
             raise SigningError(f"The {name} provisioning profile does not match this installation.")
         groups = profile["Entitlements"].get("com.apple.security.application-groups")
-        if not isinstance(groups, list) or APP_GROUP not in groups:
+        if not isinstance(groups, list) or app_group not in groups:
             raise SigningError(f"The {name} provisioning profile lacks the required App Group.")
         expires = profile.get("ExpirationDate")
         if not isinstance(expires, datetime):
@@ -128,11 +129,12 @@ def _restore_profiles(backup: Path, cache: Path) -> None:
 
 
 @contextmanager
-def _replace_profiles(cache: Path, state: Path, team: str, udid: str):
+def _replace_profiles(cache: Path, state: Path, team: str, udid: str, app_id: str = APP_ID):
     backup = state / "signing-profile-backup"
     previous = state / "signing-profile-previous"
     _restore_profiles(backup, cache)
     backup.mkdir(mode=0o700)
+    bundle_ids = (app_id, f"{app_id}.Share")
     try:
         for path in cache.glob("*.mobileprovision"):
             if path.is_symlink() or not path.is_file():
@@ -141,7 +143,7 @@ def _replace_profiles(cache: Path, state: Path, team: str, udid: str):
                 profile = _profile(path)
             except SigningError:
                 continue
-            if any(_profile_matches(profile, bundle_id, team, udid) for bundle_id in (APP_ID, SHARE_ID)):
+            if any(_profile_matches(profile, bundle_id, team, udid) for bundle_id in bundle_ids):
                 path.rename(backup / path.name)
         yield
         if previous.exists():
@@ -167,7 +169,7 @@ def _signing_signals():
             signal.signal(signum, handler)
 
 
-def _build(root: Path, state: Path, team: str, udid: str) -> None:
+def _build(root: Path, state: Path, team: str, udid: str, app_id: str = APP_ID, *, register: bool = False) -> None:
     command = [
         "/usr/bin/xcodebuild", "-project", "PelicanReader.xcodeproj",
         "-scheme", "PelicanReader", "-configuration", "Debug",
@@ -175,8 +177,13 @@ def _build(root: Path, state: Path, team: str, udid: str) -> None:
         "-derivedDataPath", str(state / "BuildData"),
         "-clonedSourcePackagesDirPath", str(state / "SourcePackages"),
         "-disableAutomaticPackageResolution", "-allowProvisioningUpdates",
-        f"DEVELOPMENT_TEAM={team}", "build",
     ]
+    if register:
+        command.append("-allowProvisioningDeviceRegistration")
+    command.append(f"DEVELOPMENT_TEAM={team}")
+    if app_id != APP_ID:
+        command.extend([f"PELICAN_BUNDLE_ID={app_id}", f"APP_GROUP_IDENTIFIER=group.{app_id}"])
+    command.append("build")
     log_path = state / "signing-build.log"
     descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "wb") as log:
@@ -198,19 +205,21 @@ def _build(root: Path, state: Path, team: str, udid: str) -> None:
         raise SigningError("Xcode signing build failed. See signing-build.log.")
 
 
-def refresh(root: Path, state: Path, team: str, udid: str, previous: dict[str, int]) -> Path:
+def refresh(
+    root: Path, state: Path, team: str, udid: str, previous: dict[str, int], app_id: str = APP_ID,
+) -> Path:
     """Build from frozen source while the caller holds the exclusive renewal lock."""
     if not (root / "Config/Local.xcconfig").is_file():
         raise SigningError("Frozen source is missing its local signing configuration.")
-    if previous.keys() != {APP_ID, SHARE_ID} or any(type(value) is not int for value in previous.values()):
+    if previous.keys() != {app_id, f"{app_id}.Share"} or any(type(value) is not int for value in previous.values()):
         raise SigningError("Both previous provisioning expirations are required.")
     state = state.resolve()
     cache = Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles"
     app = state / "BuildData/Build/Products/Debug-iphoneos/PelicanReader.app"
     try:
-        with _signing_signals(), _replace_profiles(cache, state, team, udid):
-            _build(root, state, team, udid)
-            expires = inspect_app(app, team, udid)
+        with _signing_signals(), _replace_profiles(cache, state, team, udid, app_id):
+            _build(root, state, team, udid, app_id)
+            expires = inspect_app(app, team, udid, app_id)
             minimum = time.time() + MINIMUM_LIFETIME
             if any(expiry <= previous[bundle_id] or expiry < minimum for bundle_id, expiry in expires.items()):
                 raise SigningError("Both provisioning profiles must be extended and valid for at least five days.")

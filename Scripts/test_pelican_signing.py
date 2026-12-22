@@ -15,21 +15,24 @@ DEVICE = "test-device-01"
 EXPIRATION = datetime(2030, 1, 22, 15, 40, tzinfo=timezone.utc)
 EPOCH = int(EXPIRATION.timestamp())
 GROUPS = "com.apple.security.application-groups"
+SECONDARY_APP_ID = "io.github.xkrogen.PelicanReader.Secondary"
+SECONDARY_SHARE_ID = f"{SECONDARY_APP_ID}.Share"
+SECONDARY_GROUP = f"group.{SECONDARY_APP_ID}"
 
 
-def entitlements(bundle_id, team=TEAM):
+def entitlements(bundle_id, team=TEAM, *, app_group=signing.APP_GROUP):
     return {
         "application-identifier": f"{team}.{bundle_id}",
         "com.apple.developer.team-identifier": team,
-        GROUPS: [signing.APP_GROUP],
+        GROUPS: [app_group],
     }
 
 
-def profile(bundle_id, team=TEAM, devices=None):
+def profile(bundle_id, team=TEAM, devices=None, *, app_group=signing.APP_GROUP):
     return {
         "TeamIdentifier": [team],
         "ProvisionedDevices": [DEVICE] if devices is None else devices,
-        "Entitlements": entitlements(bundle_id, team),
+        "Entitlements": entitlements(bundle_id, team, app_group=app_group),
         "ExpirationDate": EXPIRATION.replace(tzinfo=None),
     }
 
@@ -47,11 +50,7 @@ class SigningTests(unittest.TestCase):
         self.app = self.state / "BuildData/Build/Products/Debug-iphoneos/PelicanReader.app"
         self.share = self.app / "PlugIns/PelicanShare.appex"
         self.signed = {}
-        for bundle, bundle_id in ((self.app, signing.APP_ID), (self.share, signing.SHARE_ID)):
-            bundle.mkdir(parents=True, exist_ok=True)
-            (bundle / "Info.plist").write_bytes(dumps({"CFBundleIdentifier": bundle_id}))
-            (bundle / "embedded.mobileprovision").write_bytes(dumps(profile(bundle_id)))
-            self.signed[bundle] = entitlements(bundle_id)
+        self.write_bundles(signing.APP_ID, signing.SHARE_ID, signing.APP_GROUP)
         self.cache = self.home / "Library/Developer/Xcode/UserData/Provisioning Profiles"
         self.cache.mkdir(parents=True)
         self.old = {
@@ -62,6 +61,13 @@ class SigningTests(unittest.TestCase):
             path.write_bytes(payload)
         self.tools = self.enter(patch.object(signing, "_tool", side_effect=self.run_tool))
         self.enter(patch.object(Path, "home", return_value=self.home))
+
+    def write_bundles(self, app_id, share_id, app_group):
+        for bundle, bundle_id in ((self.app, app_id), (self.share, share_id)):
+            bundle.mkdir(parents=True, exist_ok=True)
+            (bundle / "Info.plist").write_bytes(dumps({"CFBundleIdentifier": bundle_id}))
+            (bundle / "embedded.mobileprovision").write_bytes(dumps(profile(bundle_id, app_group=app_group)))
+            self.signed[bundle] = entitlements(bundle_id, app_group=app_group)
 
     def enter(self, context):
         instance = context.__enter__()
@@ -138,8 +144,9 @@ class SigningTests(unittest.TestCase):
             (self.cache / name).write_bytes(payload)
         (self.cache / "alias.mobileprovision").symlink_to(next(iter(self.old)))
 
-        def build(root, state, team, udid):
+        def build(root, state, team, udid, app_id):
             self.assertEqual((root, state, team, udid), (self.root, self.state, TEAM, DEVICE))
+            self.assertEqual(app_id, signing.APP_ID)
             self.assertTrue(all(not path.exists() for path in self.old))
             for name, payload in unrelated.items():
                 self.assertEqual((self.cache / name).read_bytes(), payload)
@@ -151,6 +158,63 @@ class SigningTests(unittest.TestCase):
         saved = self.state / "signing-profile-previous"
         self.assertEqual({p.name: p.read_bytes() for p in saved.iterdir()}, {p.name: v for p, v in self.old.items()})
         self.assertTrue((self.cache / "new.mobileprovision").is_file())
+
+    def test_inspects_both_secondary_bundles(self):
+        self.write_bundles(SECONDARY_APP_ID, SECONDARY_SHARE_ID, SECONDARY_GROUP)
+        self.assertEqual(
+            signing.inspect_app(self.app, TEAM, DEVICE, app_id=SECONDARY_APP_ID),
+            {SECONDARY_APP_ID: EPOCH, SECONDARY_SHARE_ID: EPOCH},
+        )
+        with self.assertRaisesRegex(signing.SigningError, "Unexpected app bundle identifier"):
+            signing.inspect_app(self.app, TEAM, DEVICE)
+
+    def test_secondary_rejects_primary_app_group_in_either_signature_or_profile(self):
+        self.write_bundles(SECONDARY_APP_ID, SECONDARY_SHARE_ID, SECONDARY_GROUP)
+        self.signed[self.share][GROUPS] = [signing.APP_GROUP]
+        with self.assertRaisesRegex(signing.SigningError, "Unexpected share extension signed entitlements"):
+            signing.inspect_app(self.app, TEAM, DEVICE, app_id=SECONDARY_APP_ID)
+
+        self.signed[self.share][GROUPS] = [SECONDARY_GROUP]
+        (self.share / "embedded.mobileprovision").write_bytes(dumps(profile(SECONDARY_SHARE_ID)))
+        with self.assertRaisesRegex(signing.SigningError, "share extension provisioning profile lacks"):
+            signing.inspect_app(self.app, TEAM, DEVICE, app_id=SECONDARY_APP_ID)
+
+    def test_refresh_secondary_rotates_only_its_team_and_device_profiles(self):
+        self.write_bundles(SECONDARY_APP_ID, SECONDARY_SHARE_ID, SECONDARY_GROUP)
+        matching = {
+            f"secondary-{index}.mobileprovision": dumps(profile(bundle_id, app_group=SECONDARY_GROUP))
+            for index, bundle_id in enumerate((SECONDARY_APP_ID, SECONDARY_SHARE_ID))
+        }
+        unrelated = {
+            **{path.name: payload for path, payload in self.old.items()},
+            "secondary-other-team.mobileprovision": dumps(profile(SECONDARY_APP_ID, team="OTHERTEAM1")),
+            "secondary-other-device.mobileprovision": dumps(profile(SECONDARY_SHARE_ID, devices=[f"{DEVICE}-other"])),
+        }
+        for name, payload in {**matching, **unrelated}.items():
+            (self.cache / name).write_bytes(payload)
+
+        def build(root, state, team, udid, app_id):
+            self.assertEqual((root, state, team, udid, app_id), (self.root, self.state, TEAM, DEVICE, SECONDARY_APP_ID))
+            self.assertEqual({path.name: path.read_bytes() for path in self.cache.iterdir()}, unrelated)
+
+        previous = {SECONDARY_APP_ID: EPOCH - 86_400, SECONDARY_SHARE_ID: EPOCH - 86_400}
+        with patch.object(signing, "_build", side_effect=build):
+            with patch.object(signing.time, "time", return_value=EPOCH - signing.MINIMUM_LIFETIME):
+                self.assertEqual(
+                    signing.refresh(self.root, self.state, TEAM, DEVICE, previous, app_id=SECONDARY_APP_ID),
+                    self.app,
+                )
+        saved = self.state / "signing-profile-previous"
+        self.assertEqual({path.name: path.read_bytes() for path in saved.iterdir()}, matching)
+        self.assertEqual({path.name: path.read_bytes() for path in self.cache.iterdir()}, unrelated)
+
+    def test_refresh_secondary_rejects_primary_previous_expirations(self):
+        previous = {signing.APP_ID: EPOCH - 86_400, signing.SHARE_ID: EPOCH - 86_400}
+        with patch.object(signing, "_build") as build:
+            with self.assertRaisesRegex(signing.SigningError, "Both previous provisioning expirations are required"):
+                signing.refresh(self.root, self.state, TEAM, DEVICE, previous, app_id=SECONDARY_APP_ID)
+        build.assert_not_called()
+        self.assert_restored()
 
     def test_rejects_unchanged_or_short_lived_profile_and_restores_cache(self):
         with patch.object(signing, "_build"):
@@ -211,10 +275,25 @@ class SigningTests(unittest.TestCase):
         self.assertIn(f"platform=iOS,id={DEVICE}", command)
         self.assertIn(f"DEVELOPMENT_TEAM={TEAM}", command)
         self.assertIn("-allowProvisioningUpdates", command)
+        self.assertNotIn("-allowProvisioningDeviceRegistration", command)
+        self.assertFalse(any(argument.startswith(("PELICAN_BUNDLE_ID=", "APP_GROUP_IDENTIFIER=")) for argument in command))
         self.assertEqual(command[command.index("-clonedSourcePackagesDirPath") + 1], str(self.state / "SourcePackages"))
         self.assertEqual((self.state / "signing-build.log").stat().st_mode & 0o777, 0o600)
         kill.assert_called_once_with(process.pid, signal.SIGKILL)
         self.assert_restored()
+
+    def test_build_uses_secondary_settings_and_registers_only_when_requested(self):
+        process = Mock()
+        process.wait.return_value = 0
+        for register in False, True:
+            with self.subTest(register=register):
+                with patch.object(signing.subprocess, "Popen", return_value=process) as launch:
+                    signing._build(self.root, self.state, TEAM, DEVICE, app_id=SECONDARY_APP_ID, register=register)
+                command = launch.call_args.args[0]
+                self.assertIn(f"PELICAN_BUNDLE_ID={SECONDARY_APP_ID}", command)
+                self.assertIn(f"APP_GROUP_IDENTIFIER={SECONDARY_GROUP}", command)
+                self.assertIn("-allowProvisioningUpdates", command)
+                self.assertEqual("-allowProvisioningDeviceRegistration" in command, register)
 
 
 if __name__ == "__main__":

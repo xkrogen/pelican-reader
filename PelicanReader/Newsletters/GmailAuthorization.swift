@@ -46,14 +46,26 @@ struct GoogleGmailAuthorization: GmailAuthorization {
     static let readOnlyScope = "https://www.googleapis.com/auth/gmail.readonly"
     private static let clientIDSuffix = ".apps.googleusercontent.com"
     private static let callbackPrefix = "com.googleusercontent.apps."
+    static let storedClientIDKey = "gmail.authorizationClientID"
     private let clientID: String?
-    private var signIn: GIDSignIn { .sharedInstance }
+    private let defaults: UserDefaults
+    private let googleSignIn: () -> GIDSignIn
+    private var signIn: GIDSignIn { googleSignIn() }
 
     init(bundle: Bundle = .main) {
-        let values = bundle.object(forInfoDictionaryKey: "GIDClientID") as? String
+        let clientID = bundle.object(forInfoDictionaryKey: "GIDClientID") as? String
         let urlTypes = bundle.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]]
         let schemes = urlTypes?.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] } ?? []
-        clientID = Self.validateClientID(values, registeredSchemes: schemes)
+        self.init(clientID: clientID, registeredSchemes: schemes)
+    }
+
+    init(
+        clientID: String?, registeredSchemes: [String], defaults: UserDefaults = .standard,
+        googleSignIn: @escaping () -> GIDSignIn = { .sharedInstance }
+    ) {
+        self.clientID = Self.validateClientID(clientID, registeredSchemes: registeredSchemes)
+        self.defaults = defaults
+        self.googleSignIn = googleSignIn
     }
 
     static func validateClientID(_ value: String?, registeredSchemes: [String]) -> String? {
@@ -66,10 +78,17 @@ struct GoogleGmailAuthorization: GmailAuthorization {
     }
 
     var isConfigured: Bool { clientID != nil }
-    var hasStoredSession: Bool { isConfigured && signIn.hasPreviousSignIn() }
+    var hasStoredSession: Bool { hasMatchingClientBinding && signIn.hasPreviousSignIn() }
+
+    // SDK restoration can refresh keychain credentials before it returns their client ID.
+    private var hasMatchingClientBinding: Bool {
+        guard let clientID else { return false }
+        return defaults.string(forKey: Self.storedClientIDKey) == clientID
+    }
 
     func connect(presenting: UIViewController) async throws -> GmailCredentials {
         guard let clientID else { throw GmailAuthorizationError.notConfigured }
+        if !hasMatchingClientBinding { signOut() }
         signIn.configuration = GIDConfiguration(clientID: clientID)
         do {
             let result = try await signIn.signIn(
@@ -77,7 +96,9 @@ struct GoogleGmailAuthorization: GmailAuthorization {
                 hint: nil,
                 additionalScopes: [Self.readOnlyScope]
             )
-            return try credentials(for: result.user)
+            let credentials = try credentials(for: result.user, clientID: clientID)
+            defaults.set(clientID, forKey: Self.storedClientIDKey)
+            return credentials
         } catch {
             throw Self.authorizationError(error)
         }
@@ -85,19 +106,10 @@ struct GoogleGmailAuthorization: GmailAuthorization {
 
     func credentials() async throws -> GmailCredentials? {
         guard let clientID else { return nil }
-        signIn.configuration = GIDConfiguration(clientID: clientID)
         do {
-            let user: GIDGoogleUser
-            if let currentUser = signIn.currentUser {
-                user = currentUser
-            } else {
-                guard signIn.hasPreviousSignIn() else { return nil }
-                user = try await signIn.restorePreviousSignIn()
-            }
-            // A previous installation may have been built with another Personal client.
-            guard user.configuration.clientID == clientID else { throw GmailAuthorizationError.expired }
+            guard let user = try await restoreUser(for: clientID) else { return nil }
             let current = try await user.refreshTokensIfNeeded()
-            return try credentials(for: current)
+            return try credentials(for: current, clientID: clientID)
         } catch let error as GIDSignInError where error.code == .hasNoAuthInKeychain {
             return nil
         } catch {
@@ -107,11 +119,13 @@ struct GoogleGmailAuthorization: GmailAuthorization {
 
     func disconnect() async throws {
         defer { signOut() }
+        guard let clientID, try await restoreUser(for: clientID) != nil else { return }
         try await signIn.disconnect()
     }
 
     func signOut() {
         signIn.signOut()
+        defaults.removeObject(forKey: Self.storedClientIDKey)
     }
 
     static func handleOpenURL(_ url: URL) -> Bool {
@@ -121,7 +135,22 @@ struct GoogleGmailAuthorization: GmailAuthorization {
         return authorization.signIn.handle(url)
     }
 
-    private func credentials(for user: GIDGoogleUser) throws -> GmailCredentials {
+    private func restoreUser(for clientID: String) async throws -> GIDGoogleUser? {
+        guard hasMatchingClientBinding else { return nil }
+        signIn.configuration = GIDConfiguration(clientID: clientID)
+        let user: GIDGoogleUser
+        if let currentUser = signIn.currentUser {
+            user = currentUser
+        } else {
+            guard signIn.hasPreviousSignIn() else { return nil }
+            user = try await signIn.restorePreviousSignIn()
+        }
+        guard user.configuration.clientID == clientID else { throw GmailAuthorizationError.expired }
+        return user
+    }
+
+    private func credentials(for user: GIDGoogleUser, clientID: String) throws -> GmailCredentials {
+        guard user.configuration.clientID == clientID else { throw GmailAuthorizationError.expired }
         guard user.grantedScopes?.contains(Self.readOnlyScope) == true else {
             throw GmailAuthorizationError.missingPermission
         }

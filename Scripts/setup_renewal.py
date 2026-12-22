@@ -29,6 +29,28 @@ def resolve_packages(source, state):
                    cwd=source, check=True, timeout=360)
 
 
+def export_source(source, revision, local):
+    source.mkdir(exist_ok=True)
+    subprocess.run(["/usr/bin/tar", "-xf", "-", "-C", source],
+                   input=git("archive", revision, "--", *SOURCES), check=True)
+    shutil.copyfile(local, source / "Config/Local.xcconfig")
+
+
+def prepare_job(state, app_id, plist):
+    for script in ("pelican_renew.py", "pelican_signing.py"):
+        shutil.copyfile(ROOT / "Scripts" / script, state / script)
+    job = dict(Label=app_id + ".renew", RunAtLoad=True, StartInterval=3600, ProcessType="Background",
+               ProgramArguments=["/usr/bin/python3", "-B", str(state / "pelican_renew.py")],
+               StandardErrorPath=str(state / "agent-error.log"), Umask=0o077)
+    if app_id != APP:
+        # Drift apart after simultaneous login checks to avoid repeated lock collisions.
+        job["StartInterval"] = 3300
+        job["ProgramArguments"].append("--secondary")
+    plist.parent.mkdir(exist_ok=True)
+    with plist.open("xb") as f:
+        plistlib.dump(job, f)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path, help="Debug PelicanReader.app built from HEAD")
@@ -53,22 +75,12 @@ def main():
     revision = git("rev-parse", "HEAD").decode().strip()
     STATE.mkdir(mode=0o700)
     source = STATE / "source"
-    source.mkdir()
-    subprocess.run(["/usr/bin/tar", "-xf", "-", "-C", source],
-                   input=git("archive", revision, "--", *SOURCES), check=True)
-    shutil.copyfile(local, source / "Config/Local.xcconfig")
+    export_source(source, revision, local)
     # SwiftPM checkouts can point to absolute cache paths. Resolve in the final location.
     resolve_packages(source, STATE)
-    for script in ("pelican_renew.py", "pelican_signing.py"):
-        shutil.copyfile(ROOT / "Scripts" / script, STATE / script)
     save(STATE / "installed.json", dict(udid=udid, team=team[1], revision=revision,
                                         expires=expires, url=installed["installationURL"]))
-    job = dict(Label=LABEL, RunAtLoad=True, StartInterval=3600, ProcessType="Background",
-               ProgramArguments=["/usr/bin/python3", "-B", str(STATE / "pelican_renew.py")],
-               StandardErrorPath=str(STATE / "agent-error.log"), Umask=0o077)
-    plist.parent.mkdir(exist_ok=True)
-    with plist.open("xb") as f:
-        plistlib.dump(job, f)
+    prepare_job(STATE, APP, plist)
     print("Prepared", plist)
 
 
