@@ -319,7 +319,7 @@ private struct LibraryTabs: View {
                     Button {
                         if all { selected.removeAll() } else { selected.formUnion(entries.map(\.id)) }
                     } label: {
-                        Image(systemName: all ? "checkmark.circle.fill" : "checkmark.circle")
+                        Image(systemName: all ? "checklist.unchecked" : "checklist.checked")
                     }
                     .accessibilityLabel(all ? "Deselect all" : "Select all")
                     .actionHint(all ? "Deselect all" : "Select all")
