@@ -61,12 +61,31 @@ struct GmailSettingsSection: View {
                     .accessibilityIdentifier("gmail-setup-required")
             }
 
-            TextField("Gmail label", text: $draftLabel)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.done)
-                .onSubmit(saveLabel)
-                .accessibilityIdentifier("gmail-label")
+            if service.isAuthorizing {
+                ProgressView("Updating Gmail connection")
+            } else if service.isRefreshing {
+                ProgressView("Checking Gmail")
+            } else if let status = settingsError ?? service.statusMessage {
+                Text(status)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Gmail label to scan")
+                    .font(.subheadline.weight(.semibold))
+                TextField("Enter a Gmail label", text: $draftLabel)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit(saveLabel)
+                    .accessibilityLabel("Gmail label to scan")
+                    .accessibilityIdentifier("gmail-label")
+                Text("Pelican imports messages from the last seven days with this label.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
 
             if cleanedLabel != label {
                 Button("Save label", action: saveLabel)
@@ -77,21 +96,11 @@ struct GmailSettingsSection: View {
             if service.isConfigured {
                 Toggle("Save newsletter images offline", isOn: $saveImages)
             }
-
-            if service.isAuthorizing {
-                ProgressView("Updating Gmail connection")
-            } else if service.isRefreshing {
-                ProgressView("Checking Gmail")
-            } else if let status = settingsError ?? service.statusMessage {
-                Text(status)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
         } header: {
             Text("Gmail newsletters")
         } footer: {
             if service.isConfigured {
-                Text("Pelican Reader checks this Gmail label for messages from the last seven days, including when you refresh manually. Edit the label above and tap Save label to change it. Newsletters already saved stay in your library. Saving images also fetches site icons from sender domains. Image requests contact external hosts and can signal an email open. Known tracking pixels are blocked. Turning this off keeps existing pictures.")
+                Text("To switch labels, enter the exact name from Gmail and tap Save label. Previously imported newsletters stay in your library. Saving images also fetches site icons from sender domains. Image requests contact external hosts and can signal an email open. Known tracking pixels are blocked. Turning this off keeps existing pictures.")
             }
         }
         .onChange(of: label) { _, value in draftLabel = value }

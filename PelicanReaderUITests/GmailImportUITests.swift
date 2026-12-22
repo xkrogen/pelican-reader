@@ -9,6 +9,7 @@ final class GmailImportUITests: XCTestCase {
 
         let label = app.textFields["gmail-label"]
         XCTAssertTrue(label.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Gmail label to scan"].exists)
         label.tap()
         let existing = label.value as? String ?? ""
         label.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count) + "fixture newsletters")
@@ -24,6 +25,8 @@ final class GmailImportUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Saved 1 newsletter."].waitForExistence(timeout: 10))
 
         XCTAssertTrue(app.staticTexts["Last fetched"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Gmail label to scan"].exists)
+        XCTAssertEqual(label.value as? String, "fixture newsletters")
         app.buttons["gmail-sync-now"].tap()
         XCTAssertTrue(app.staticTexts["Gmail is up to date."].waitForExistence(timeout: 10))
         app.terminate()
