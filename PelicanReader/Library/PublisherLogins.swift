@@ -90,6 +90,7 @@ struct PublisherWebsitesSection: View {
                     PublisherWebsiteRow(login: login, icon: store.sourceIcon(for: login),
                                         hasCookies: cookieDomains.contains(login.id))
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier(login.id)
                 .swipeActions {
                     Button("Remove", role: .destructive) {
@@ -98,7 +99,12 @@ struct PublisherWebsitesSection: View {
                     }
                 }
             }
-            Button("Add Login", systemImage: "plus", action: addLogin)
+            Button(action: addLogin) {
+                HStack(spacing: 12) {
+                    Image(systemName: "plus").frame(width: 42)
+                    Text("Add Login")
+                }
+            }
         } header: {
             Text("Publisher websites")
         }
@@ -130,15 +136,32 @@ private struct PublisherWebsiteRow: View {
     var body: some View {
         HStack(spacing: 12) {
             SourceBadge(source: login.metadata?.title ?? login.name, icon: icon)
-            VStack(alignment: .leading) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text(login.metadata?.title ?? login.name).lineLimit(2)
-                if login.metadata?.title != nil { Text(login.name).font(.caption).foregroundStyle(.secondary) }
-                if hasCookies {
-                    Label("Cookies saved", systemImage: "checkmark.circle")
-                        .font(.caption).foregroundStyle(.secondary)
+                if login.metadata?.title != nil || hasCookies {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) { details }
+                            .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 4) { details }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
             }
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         }
-        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder private var details: some View {
+        if login.metadata?.title != nil { Text(login.name) }
+        if hasCookies {
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark.circle").accessibilityHidden(true)
+                Text("Cookies saved")
+            }
+        }
     }
 }
