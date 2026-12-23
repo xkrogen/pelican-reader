@@ -99,7 +99,7 @@ def deploy(state, app_id, info, local, revision, enrolling):
         if not enrolling:
             source.rename(backup / "source")
         stage.rename(source)
-        renewal.save(record, dict(info, revision=revision, expires=dates, url=url))
+        renewal.save(record, dict(info, revision=revision, expires=dates, url=url, installed_at=int(time.time())))
     return url
 
 

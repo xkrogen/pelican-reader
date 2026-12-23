@@ -39,12 +39,12 @@ def export_source(source, revision, local):
 def prepare_job(state, app_id, plist):
     for script in ("pelican_renew.py", "pelican_signing.py"):
         shutil.copyfile(ROOT / "Scripts" / script, state / script)
-    job = dict(Label=app_id + ".renew", RunAtLoad=True, StartInterval=3600, ProcessType="Background",
+    job = dict(Label=app_id + ".renew", RunAtLoad=True, StartInterval=15 * 60, ProcessType="Background",
                ProgramArguments=["/usr/bin/python3", "-B", str(state / "pelican_renew.py")],
                StandardErrorPath=str(state / "agent-error.log"), Umask=0o077)
     if app_id != APP:
         # Drift apart after simultaneous login checks to avoid repeated lock collisions.
-        job["StartInterval"] = 3300
+        job["StartInterval"] = 14 * 60
         job["ProgramArguments"].append("--secondary")
     plist.parent.mkdir(exist_ok=True)
     with plist.open("xb") as f:
@@ -79,7 +79,8 @@ def main():
     # SwiftPM checkouts can point to absolute cache paths. Resolve in the final location.
     resolve_packages(source, STATE)
     save(STATE / "installed.json", dict(udid=udid, team=team[1], revision=revision,
-                                        expires=expires, url=installed["installationURL"]))
+                                        expires=expires, url=installed["installationURL"],
+                                        installed_at=int(args.receipt.stat().st_mtime)))
     prepare_job(STATE, APP, plist)
     print("Prepared", plist)
 

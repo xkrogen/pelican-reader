@@ -78,7 +78,13 @@ class DeploymentTests(unittest.TestCase):
         job = plistlib.loads(plist.read_bytes())
         self.assertEqual(job["Label"], self.app_id + ".renew")
         self.assertIn("--secondary", job["ProgramArguments"])
-        self.assertEqual(job["StartInterval"], 3300)
+        self.assertEqual(job["StartInterval"], 840)
+        self.assertGreater(json.loads((self.state / "installed.json").read_text())["installed_at"], 0)
+
+    def test_primary_checks_every_fifteen_minutes(self):
+        plist = self.root / "primary.plist"
+        d.setup.prepare_job(self.primary, r.APP, plist)
+        self.assertEqual(plistlib.loads(plist.read_bytes())["StartInterval"], 900)
 
     def test_existing_app_is_never_adopted_as_fresh(self):
         self.url.side_effect = ["unexpected"]

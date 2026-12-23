@@ -87,7 +87,9 @@ def run(state, now, force=False, app_id=APP):
     old = info["expires"]
     if set(old) != {app_id, app_id + ".Share"}:
         raise RuntimeError("Missing profile history")
-    if not force and min(old.values()) > now + 6 * DAY:
+    # A release can reuse a profile issued hours before the actual installation.
+    installed = info.get("installed_at", 0)
+    if not force and (min(old.values()) > now + 6 * DAY or now < installed + DAY):
         return "Not due"
     udid, team = info["udid"], info["team"]
 
@@ -115,7 +117,7 @@ def run(state, now, force=False, app_id=APP):
     if not url or url == info["url"]:
         raise RuntimeError("No new installation path reported")
     # Commit Apple's receipt before any further network operation.
-    save(record, dict(info, url=url, expires=dates))
+    save(record, dict(info, url=url, expires=dates, installed_at=int(time.time())))
     pending.unlink()
     if current_url(udid, app_id) != url:
         raise RuntimeError("Device did not confirm the new installation")

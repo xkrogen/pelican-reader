@@ -47,6 +47,27 @@ class RenewTests(unittest.TestCase):
         self.run_renewal(force=True)
         self.refresh.assert_called_once()
 
+    def test_recent_deploy_delays_renewal_even_with_a_reused_profile(self):
+        self.record['expires'] = {key: self.now + 5 * r.DAY for key in self.old}
+        self.record['installed_at'] = self.now - r.DAY + 1
+        self.write_record()
+        self.assertEqual(self.run_renewal(), "Not due")
+        self.url.assert_not_called()
+        self.install.assert_not_called()
+        self.now += 1
+        with mock.patch.object(r.time, 'time', return_value=self.now + 45):
+            self.assertEqual(self.run_renewal(), "Renewed")
+        saved = json.loads((self.state / 'installed.json').read_text())
+        self.assertEqual(saved['installed_at'], self.now + 45)
+
+    def test_failed_attempt_allows_retry_next_check(self):
+        self.url.side_effect = [RuntimeError('offline'), 'old', 'old', 'new']
+        with self.assertRaisesRegex(RuntimeError, 'offline'):
+            self.run_renewal()
+        self.now += 900
+        self.assertEqual(self.run_renewal(), "Renewed")
+        self.install.assert_called_once()
+
     def test_renewal_rechecks_url_and_saves_installation(self):
         self.run_renewal()
         self.assertGreaterEqual(self.url.call_count, 2)
@@ -164,7 +185,7 @@ class DualRenewTests(unittest.TestCase):
 
     def assert_renewed(self, state, app_id):
         expected = dict(self.records[app_id], url=f'{self.records[app_id]["udid"]}-new',
-                        expires=self.dates[app_id])
+                        expires=self.dates[app_id], installed_at=self.now)
         self.assertEqual(json.loads((state / 'installed.json').read_text()), expected)
         self.assertFalse((state / 'pending.json').exists())
 
