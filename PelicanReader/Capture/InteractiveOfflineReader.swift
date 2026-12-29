@@ -5,7 +5,7 @@ import WebKit
 @MainActor
 final class InteractiveOfflineReplay: NSObject, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
-    var onLink: ((URL) -> Void)?
+    var onLink: ((ReaderLink) -> Void)?
     var onReady: (() -> Void)?
     var onFailure: (() -> Void)?
     var onAnchor: (() -> Void)?
@@ -165,7 +165,10 @@ final class InteractiveOfflineReplay: NSObject, WKNavigationDelegate, WKUIDelega
            let destination = originalLink(for: url, entry: entryURL) {
             // The caller shows its Save/Open/Share chooser. Page code cannot
             // itself save a link or open an online browser.
-            onLink?(destination)
+            Task { [weak self] in
+                let headline = await ReaderLink.headline(for: url, in: webView)
+                self?.onLink?(ReaderLink(url: destination, headline: headline))
+            }
         }
     }
 
@@ -237,7 +240,7 @@ struct InteractiveOfflineReader: UIViewRepresentable {
     let bundle: OfflinePageBundle
     let originalURL: URL
     var scrollInsets: UIEdgeInsets = .zero
-    let onLink: (URL) -> Void
+    let onLink: (ReaderLink) -> Void
     let onReady: () -> Void
     let onFailure: () -> Void
     var onScroll: ((ReadingChrome) -> Void)? = nil

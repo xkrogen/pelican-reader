@@ -86,6 +86,7 @@ final class LinkBrowserUITests: XCTestCase {
         protectedLink.tap()
         let open = app.buttons["Open"]
         XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["link-preview-title"].label, "Protected story link")
         app.buttons["Swipe up to preview"].tap()
         let protectedBody = app.webViews.staticTexts["The Last Light at Harbor Point"].firstMatch
         XCTAssertTrue(protectedBody.waitForExistence(timeout: 35))

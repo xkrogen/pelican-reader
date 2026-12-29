@@ -83,7 +83,7 @@ final class WebCaptureTests: XCTestCase {
         var readyCount = 0
         var link: URL?
         replay.onReady = { readyCount += 1 }
-        replay.onLink = { link = $0 }
+        replay.onLink = { link = $0.url }
         let beforeReplay = try await fixtureHits(base)
         do {
             try await replay.load(stored)
@@ -200,6 +200,11 @@ final class WebCaptureTests: XCTestCase {
         let base = try await fixtureBase()
         let tracker = base.appending(path: "newsletter-tracker-\(UUID().uuidString).png")
         let html = """
+        <a href="https://tracking.example.org/f/opaque~~?uid=42"><img alt="Photo"><p>Photo credit</p></a>
+        <a href="https://tracking.example.org/f/opaque~~?uid=420"><h3>Wrong story</h3></a>
+        <a href="https://tracking.example.org/f/opaque~~?uid=42"><h3 hidden>Hidden story</h3><h3>Wind &amp; <em>Water</em></h3><p>Summary</p></a>
+        <a href="https://example.org/short">Read the full story</a>
+        <a aria-label="Read more" href="https://example.org/feature">A day at sea</a>
         <p id="issue-body">This week's newsletter</p>
         <img id="tracker" src="\(tracker.absoluteString)" width="1" height="1">
         """
@@ -226,6 +231,21 @@ final class WebCaptureTests: XCTestCase {
         try await wait("the imported newsletter to finish") { loaded }
         let body = try await javascript("document.querySelector('#issue-body').textContent", in: replay.webView) as? String
         XCTAssertEqual(body, "This week's newsletter")
+        var selection: ReaderLink?
+        replay.onLink = { selection = $0 }
+        for index in [0, 2, 3, 4] {
+            selection = nil
+            _ = try await javascript("document.links[\(index)].click()", in: replay.webView)
+            try await wait("preview selection") { selection != nil }
+            if index == 4 {
+                XCTAssertEqual(selection?.headline, "A day at sea")
+            } else if index == 3 {
+                XCTAssertNil(selection?.headline)
+            } else {
+                XCTAssertEqual(selection?.url.absoluteString, "https://tracking.example.org/f/opaque~~?uid=42")
+                XCTAssertEqual(selection?.headline, "Wind & Water")
+            }
+        }
         let afterReplay = try await fixtureHits(base)[tracker.path(), default: 0]
         XCTAssertEqual(afterReplay, beforeReplay, "Replaying an imported newsletter requested its tracking image.")
     }

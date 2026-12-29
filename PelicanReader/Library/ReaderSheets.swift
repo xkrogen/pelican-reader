@@ -299,11 +299,6 @@ private final class ReadingCheckpoint {
 }
 
 struct ArticleSheet: View {
-    private struct SelectedLink: Identifiable {
-        let url: URL
-        var id: URL { url }
-    }
-
     private enum LinkDestination: Identifiable {
         case browser(URL)
         case share(URL)
@@ -329,7 +324,7 @@ struct ArticleSheet: View {
     let onMarkUnread: () -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var link: SelectedLink?
+    @State private var link: ReaderLink?
     @State private var nextDestination: LinkDestination?
     @State private var presentedDestination: LinkDestination?
     @State private var showStaticCopy = false
@@ -388,7 +383,7 @@ struct ArticleSheet: View {
             presentedDestination = nextDestination
             nextDestination = nil
         }) { selection in
-            ReaderLinkSheet(url: selection.url, savedTitle: savedTitle(selection.url),
+            ReaderLinkSheet(url: selection.url, headline: selection.headline, savedTitle: savedTitle(selection.url),
                             isOnline: isOnline, publishers: publishers) {
                 do {
                     try onSaveLink(selection.url)
@@ -538,13 +533,14 @@ struct ArticleSheet: View {
         showStaticCopy = toStatic
     }
 
-    private func selectLink(_ url: URL) {
-        link = SelectedLink(url: url)
+    private func selectLink(_ selection: ReaderLink) {
+        link = selection
     }
 }
 
 private struct ReaderLinkSheet: View {
     let url: URL
+    let headline: String?
     let savedTitle: String?
     let isOnline: Bool
     let publishers: [PublisherLogin]
@@ -559,7 +555,7 @@ private struct ReaderLinkSheet: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            LinkPreviewHeader(url: url, savedTitle: savedTitle, isOnline: isOnline, liveTitle: liveTitle) { destination in
+            LinkPreviewHeader(url: url, savedTitle: savedTitle, headline: headline, isOnline: isOnline, liveTitle: liveTitle) { destination in
                 // Enter a known publisher directly so its cookies apply to the first request.
                 if destination.host != url.host, destination.scheme == "https",
                    CaptureBrowser.canRetry(destination, publishers: publishers) {

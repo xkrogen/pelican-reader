@@ -6,10 +6,45 @@ enum OfflineReadingError: Error {
     case corruptArchive
 }
 
+struct ReaderLink: Identifiable {
+    let url: URL
+    let headline: String?
+    var id: URL { url }
+
+    // A newsletter can link the image, credit and headline separately to one
+    // destination. Prefer the matching headline even when the image was tapped.
+    @MainActor
+    static func headline(for url: URL, in view: WKWebView) async -> String? {
+        let script = #"""
+        const clean = text => (text || "").replace(/\s+/g, " ").trim().slice(0, 240);
+        const headings = "h1,h2,h3,h4,h5,h6,[role=heading]";
+        const visible = el => el && el.getClientRects().length && getComputedStyle(el).visibility === "visible";
+        const descriptive = value => {
+            const text = clean(value);
+            if (/^(https?:|www\.|read (more|on|the (full )?(story|article))\b|click here\b)/i.test(text)) return "";
+            return text.split(" ").length >= 3 ? text : "";
+        };
+        let label = "", text = "";
+        for (const link of document.links) {
+            if (link.href !== target || !visible(link)) continue;
+            const heading = Array.from(link.querySelectorAll(headings)).find(visible) || link.closest(headings);
+            const title = visible(heading) && clean(heading.innerText);
+            if (title) return title;
+            label ||= descriptive(link.title) || descriptive(link.getAttribute("aria-label"));
+            const candidate = descriptive(link.innerText);
+            if (!link.querySelector("img") && candidate.length > text.length) text = candidate;
+        }
+        return label || text || null;
+        """#
+        return try? await view.callAsyncJavaScript(script, arguments: ["target": url.absoluteString],
+                                                   in: nil, contentWorld: .defaultClient) as? String
+    }
+}
+
 @MainActor
 final class OfflineReplay: NSObject, WKNavigationDelegate {
     let webView: WKWebView
-    var onLink: ((URL) -> Void)?
+    var onLink: ((ReaderLink) -> Void)?
     var onVideo: ((Data) -> Void)?
     var onReady: (() -> Void)?
     var onLoadError: (() -> Void)?
@@ -106,7 +141,10 @@ final class OfflineReplay: NSObject, WKNavigationDelegate {
         if action.sourceFrame.isMainFrame, action.navigationType == .linkActivated,
            let url = action.request.url,
            let scheme = url.scheme, ["http", "https"].contains(scheme.lowercased()), url.host() != nil {
-            onLink?(url)
+            Task { [weak self] in
+                let headline = await ReaderLink.headline(for: url, in: webView)
+                self?.onLink?(ReaderLink(url: url, headline: headline))
+            }
         }
     }
 
@@ -330,7 +368,7 @@ final class ReadingScrollObserver: NSObject, UIScrollViewDelegate {
 struct OfflineReaderView: UIViewRepresentable {
     let snapshot: PageSnapshot
     var scrollInsets: UIEdgeInsets = .zero
-    let onLink: (URL) -> Void
+    let onLink: (ReaderLink) -> Void
     var onReady: (() -> Void)? = nil
     var onCorruptArchive: (() -> Void)? = nil
     var onScroll: ((ReadingChrome) -> Void)? = nil

@@ -4,6 +4,7 @@ import libxml2
 struct LinkPreviewHeader: View {
     let url: URL
     let savedTitle: String?
+    let headline: String?
     let isOnline: Bool
     var liveTitle: String? = nil
     let onResolve: (URL) -> Void
@@ -11,8 +12,9 @@ struct LinkPreviewHeader: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let title = liveTitle ?? savedTitle ?? fetchedTitle {
+            if let title = liveTitle ?? savedTitle ?? fetchedTitle ?? headline {
                 Text(verbatim: title).font(.headline).lineLimit(2)
+                    .accessibilityIdentifier("link-preview-title")
             }
             Text(Self.address(url))
                 .font(.subheadline)
