@@ -409,12 +409,14 @@ private struct LibraryTabs: View {
                             }
                         }
                         .pickerStyle(.inline)
-                        Picker("Age", selection: $filters.age) {
-                            ForEach(LibraryFilters.Age.allCases, id: \.self) { value in
-                                Text("\(value.rawValue) (\(filters.ageCount(value, items: items, now: now)))").tag(value)
+                        Menu("Age") {
+                            Picker("Age", selection: $filters.age) {
+                                ForEach(LibraryFilters.Age.allCases, id: \.self) { value in
+                                    Text("\(value.rawValue) (\(filters.ageCount(value, items: items, now: now)))").tag(value)
+                                }
                             }
+                            .pickerStyle(.inline)
                         }
-                        .pickerStyle(.inline)
                         Menu("Sources") {
                             Button("All sources (\(availableSources.reduce(0) { $0 + $1.count }))") { filters.sources.removeAll() }
                             ForEach(availableSources, id: \.source) { entry in
@@ -530,7 +532,6 @@ private struct LibraryTabs: View {
     @ViewBuilder
     private func menu(_ article: LibraryArticle) -> some View {
         Button("Select", systemImage: "checkmark.circle") { selecting = true; selected = [article.id] }
-        Label(status(of: article), systemImage: statusSymbol(article))
         Button(article.isFavorite ? "Remove favorite" : "Favorite", systemImage: article.isFavorite ? "star.slash" : "star") {
             perform { try store.toggleFavorite(article.id) }
         }
@@ -548,17 +549,22 @@ private struct LibraryTabs: View {
                 }
             }
         }
-        Button(article.isRead ? "Mark unread" : "Mark read", systemImage: "envelope") { perform { try store.toggleRead(article.id) } }
+        Button(article.isRead ? "Mark unread" : "Mark read", systemImage: article.isRead ? "envelope.badge" : "envelope.open") { perform { try store.toggleRead(article.id) } }
         Button(article.isArchived ? "Unarchive" : "Archive", systemImage: "archivebox") { toggleArchive(article) }
         if !article.isSaved { Button("Move to Saved", systemImage: "bookmark") { perform { try store.moveToSaved(article.id) } } }
-        Button(store.isCached(article.id) ? "Refetch offline copy" : "Fetch offline copy", systemImage: "arrow.down.circle") {
-            fetchCopy(article)
-        }
         if article.newsletterID == nil {
             Button("Copy URL", systemImage: "doc.on.doc") { UIPasteboard.general.string = article.sourceURL.absoluteString }
             Button("Open original", systemImage: "safari") { browser = BrowserRequest(url: article.sourceURL, articleID: article.id) }
         }
-        if store.isCached(article.id) { Button("Clear offline copy", systemImage: "externaldrive.badge.minus") { clearCopy(article) } }
+        Menu("Offline copy", systemImage: statusSymbol(article)) {
+            Label(status(of: article), systemImage: statusSymbol(article))
+            Button(store.isCached(article.id) ? "Refetch offline copy" : "Fetch offline copy", systemImage: "arrow.down.circle") {
+                fetchCopy(article)
+            }
+            if store.isCached(article.id) {
+                Button("Clear offline copy", systemImage: "externaldrive.badge.minus") { clearCopy(article) }
+            }
+        }
         Button("Delete", systemImage: "trash", role: .destructive) { stopCopy(article); perform { try store.delete(article.id) } }
     }
 

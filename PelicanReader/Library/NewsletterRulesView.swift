@@ -139,7 +139,7 @@ struct NewsletterRuleEditor: View {
                     Text(kind.ruleHelp)
                 }
 
-                Section("Priority") {
+                Section {
                     Picker("Priority", selection: $priority) {
                         ForEach(ReadingPriority.allCases, id: \.self) { value in
                             Label(value.label, systemImage: value.symbol).tag(value)
@@ -152,7 +152,7 @@ struct NewsletterRuleEditor: View {
                     let rule = candidate
                     let matches = store.articles.filter(rule.matches)
                     let count = matches.count
-                    Text("Matches \(count) existing \(count == 1 ? "issue" : "issues") and applies to future matches.")
+                    Text("\(count) \(count == 1 ? "issue matches" : "issues match") across your library. This rule also applies to future issues.")
                         .accessibilityIdentifier("newsletterRuleEditor.preview")
                     ForEach(matches.prefix(3)) { issue in
                         Text(issue.title).font(.subheadline).lineLimit(2)
@@ -223,9 +223,9 @@ private extension NewsletterRule.Kind {
 
     var ruleHelp: String {
         switch self {
-        case .prefix: "Match titles that start with this text. Edit the prefix to include the part shared by future issues."
-        case .exact: "Match this complete title. Use a prefix for titles that change with each issue."
-        case .sender: "Match the sender’s name. Edit it to match the name shown on your newsletters."
+        case .prefix: "Enter the part every title starts with. This matches any sender."
+        case .exact: "Match the full title from any sender. Use a prefix if the title changes each time."
+        case .sender: "Use the sender name shown above the newsletter title."
         case .address: "Match the full sender email address. This applies only to items with a recorded address."
         }
     }
