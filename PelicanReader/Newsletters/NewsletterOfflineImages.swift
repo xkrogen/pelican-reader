@@ -265,26 +265,62 @@ enum NewsletterOfflineImages {
         return validated(OfflinePageResource(data: data, mimeType: "")) != nil
     }
 
-    private static func parse(_ html: Data) -> htmlDocPtr? {
-        html.withUnsafeBytes { bytes in
-            htmlReadMemory(bytes.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(bytes.count), nil, "UTF-8",
+    private static func parse(_ html: Data, encoding: String = "UTF-8") -> htmlDocPtr? {
+        guard let count = Int32(exactly: html.count) else { return nil }
+        return html.withUnsafeBytes { bytes in
+            htmlReadMemory(bytes.baseAddress?.assumingMemoryBound(to: CChar.self), count, nil, encoding,
                            Int32(HTML_PARSE_NONET.rawValue | HTML_PARSE_NOERROR.rawValue | HTML_PARSE_NOWARNING.rawValue))
         }
     }
 
     static func readableText(in html: String) -> String? {
-        guard let document = parse(Data(html.utf8)) else { return nil }
+        readableText(in: Data(html.utf8), encoding: "UTF-8", byteLimit: 250_000, separatesInlineText: true)
+    }
+
+    static func readableText(in html: Data, encoding: String = "UTF-8") -> String? {
+        readableText(in: html, encoding: encoding, byteLimit: nil, separatesInlineText: false)
+    }
+
+    private static let noncontentElements: Set<String> = ["head", "script", "style", "template", "svg"]
+    private static let textBoundaryElements: Set<String> = [
+        "address", "article", "aside", "blockquote", "br", "caption", "center", "dd", "details",
+        "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form",
+        "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "legend", "li", "main",
+        "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "tbody", "td",
+        "tfoot", "th", "thead", "tr", "ul"
+    ]
+
+    private enum TextStep {
+        case node(xmlNodePtr)
+        case boundary
+    }
+
+    private static func readableText(in html: Data, encoding: String, byteLimit: Int?,
+                                     separatesInlineText: Bool) -> String? {
+        guard !Task.isCancelled, let document = parse(html, encoding: encoding) else { return nil }
         defer { xmlFreeDoc(document) }
-        var pending = [xmlDocGetRootElement(document)].compactMap { $0 }
+        var pending = [xmlDocGetRootElement(document)].compactMap { $0 }.map(TextStep.node)
         var text = ""
-        while let node = pending.popLast(), text.utf8.count < 250_000 {
-            if let sibling = node.pointee.next { pending.append(sibling) }
+        while let step = pending.popLast() {
+            if Task.isCancelled { return nil }
+            if let byteLimit, text.utf8.count >= byteLimit { break }
+            guard case let .node(node) = step else {
+                text.append(" ")
+                continue
+            }
+            if let sibling = node.pointee.next { pending.append(.node(sibling)) }
             if node.pointee.type == XML_TEXT_NODE, let content = nodeContent(node) {
-                text += " " + content
-            } else if node.pointee.type == XML_ELEMENT_NODE, let name = node.pointee.name,
-                      !["head", "script", "style", "template", "svg"].contains(String(cString: name)),
-                      property(node, "hidden") == nil, let child = node.pointee.children {
-                pending.append(child)
+                if separatesInlineText { text.append(" ") }
+                text.append(content)
+            } else if node.pointee.type == XML_ELEMENT_NODE, let name = node.pointee.name {
+                let element = String(cString: name)
+                guard !noncontentElements.contains(element), property(node, "hidden") == nil else { continue }
+                let boundary = !separatesInlineText && textBoundaryElements.contains(element)
+                if boundary { text.append(" ") }
+                if let child = node.pointee.children {
+                    if boundary { pending.append(.boundary) }
+                    pending.append(.node(child))
+                }
             }
         }
         return text

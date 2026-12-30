@@ -295,6 +295,63 @@ final class PelicanReaderUITests: XCTestCase {
         XCTAssertTrue(savedLink.waitForExistence(timeout: 5))
     }
 
+    func testSearchDownloadedTextAndFavorite() throws {
+        let app = isolatedApp()
+        app.launchArguments.append("-enable-test-fixtures")
+        app.launch()
+        fixtureButton("Add sample links offline", in: app).tap()
+        importNewsletter(in: app)
+        let issue = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Pelican Post")).firstMatch
+        let other = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "first.example.org")).firstMatch
+        XCTAssertTrue(issue.waitForExistence(timeout: 5))
+        XCTAssertTrue(other.exists)
+        issue.press(forDuration: 0.8)
+        app.buttons["Favorite"].tap()
+        app.buttons["Search"].tap()
+        let field = app.textFields["library-search"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("sample newsletter\n")
+        XCTAssertTrue(other.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(issue.waitForExistence(timeout: 5))
+        app.buttons["Filter articles"].tap()
+        app.buttons["Favorites only (1)"].tap()
+        app.buttons["Select"].tap()
+        app.buttons["Select all"].tap()
+        XCTAssertTrue(app.staticTexts["1 selected"].exists)
+        app.buttons["Done"].tap()
+        app.buttons["Cancel"].tap()
+        XCTAssertFalse(other.exists)
+        app.buttons["Clear filters"].tap()
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+    }
+
+    func testNewsletterPriorityAndStickySort() throws {
+        let app = isolatedApp()
+        app.launchArguments.append("-enable-test-fixtures")
+        app.launch()
+        importNewsletter(in: app)
+        let issue = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Pelican Post")).firstMatch
+        XCTAssertTrue(issue.waitForExistence(timeout: 5))
+        issue.press(forDuration: 0.8)
+        app.buttons["New newsletter rule"].tap()
+        app.buttons["newsletterRuleEditor.priority"].tap()
+        app.buttons["P1 · Highest"].tap()
+        app.buttons["newsletterRuleEditor.save"].tap()
+        XCTAssertTrue(issue.waitForExistence(timeout: 5))
+        XCTAssertTrue(issue.label.contains("P1 · Highest"))
+        app.buttons["Sort articles"].tap()
+        app.buttons["Priority"].tap()
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(issue.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["Sort articles"].value as? String, "Priority")
+        XCTAssertTrue(issue.label.contains("P1 · Highest"))
+        issue.press(forDuration: 0.8)
+        app.buttons["Item priority"].tap()
+        app.buttons["P3 · Normal"].tap()
+        XCTAssertTrue(issue.label.contains("P3 · Normal"))
+    }
+
     private func isolatedApp() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-library-test-id", UUID().uuidString]

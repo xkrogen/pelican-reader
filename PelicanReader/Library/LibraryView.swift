@@ -27,6 +27,10 @@ struct LibraryView: View {
 private struct LibraryTabs: View {
     private enum Tab { case inbox, saved, archive, settings }
     @State private var filters = LibraryFilters()
+    @State private var rulePresentation: RulePresentation?
+    @State private var searching = false
+    @State private var searchText = ""
+    @State private var searchResults: LibrarySearchResults?
     @State private var selecting = false
     @State private var selected: Set<UUID> = []
     @State private var choosingOriginal = false
@@ -97,6 +101,7 @@ private struct LibraryTabs: View {
             selecting = false
             selected.removeAll()
             filters = LibraryFilters()
+            closeSearch()
         }
         .task {
             refreshLocal()
@@ -138,6 +143,9 @@ private struct LibraryTabs: View {
                 queue.setNetworkAvailable(false, in: store)
                 cancelNewsletterWork()
             }
+        }
+        .sheet(item: $rulePresentation) { request in
+            NewsletterRuleEditor(store: store, article: request.article, rule: request.rule)
         }
         .sheet(item: $reader) { article in
             ArticleSheet(article: article, publishers: store.publisherLogins, isOnline: hasConnection, savedTitle: { url in
@@ -224,20 +232,34 @@ private struct LibraryTabs: View {
         }
     }
 
+    private func closeSearch() {
+        searching = false
+        searchText = ""
+        searchResults = nil
+    }
+
     private func list(archived: Bool, saved: Bool?) -> some View {
-        let sectionEntries = store.articles.filter {
+        let allEntries = store.articles.filter {
             $0.isArchived == archived && (saved == nil || $0.isSaved == saved)
         }
+        let active = tab == (archived ? .archive : saved == true ? .saved : .inbox)
         let now = Date()
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pending = !query.isEmpty && searchResults?.query != query
+        let sectionEntries = query.isEmpty ? allEntries : allEntries.filter {
+            !pending && searchResults?.ids.contains($0.id) == true
+        }
         let items = sectionEntries.map(\.filterItem)
         let availableSources = filters.sourceCounts(items, now: now)
-        let entries = sectionEntries.filter { filters.matches($0.filterItem, now: now) }
-            .sorted { $0.displayDate > $1.displayDate }
+        let section: LibrarySection = archived ? .archive : (saved == true ? .saved : .inbox)
+        let filtered = sectionEntries.filter { filters.matches($0.filterItem, now: now) }
+        let entries = store.sorted(filtered, by: store.sortOrder(for: section))
         return List {
-            if filters.read != .all || filters.age != .all || !filters.sources.isEmpty {
+            if filters.isActive {
                 HStack {
                     let summary = (filters.read == .all ? [] : [filters.read.rawValue]) + (filters.age == .all ? [] : [filters.age.rawValue]) + filters.sources.sorted()
-                    Text(summary.joined(separator: " · ")).font(.subheadline.weight(.medium)).lineLimit(2)
+                    let badges = (filters.favoritesOnly ? ["Favorites"] : []) + summary
+                    Text(badges.joined(separator: " · ")).font(.subheadline.weight(.medium)).lineLimit(2)
                     Spacer()
                     Button("Clear filters") { filters = LibraryFilters() }
                         .fixedSize().buttonStyle(.borderless).disabled(selecting)
@@ -245,9 +267,15 @@ private struct LibraryTabs: View {
                 .font(.subheadline)
                 .listRowBackground(Color.accentColor.opacity(0.06))
             }
-            if entries.isEmpty {
+            if pending {
+                ProgressView("Searching…").frame(maxWidth: .infinity).listRowSeparator(.hidden)
+            } else if !query.isEmpty && entries.isEmpty {
+                ContentUnavailableView("No results", systemImage: "magnifyingglass",
+                    description: Text(filters.isActive ? "Try another search or clear the filters." : "Search titles, sources and downloaded text."))
+                    .listRowSeparator(.hidden)
+            } else if entries.isEmpty {
                 ContentUnavailableView {
-                    if !sectionEntries.isEmpty || filters.read != .all || filters.age != .all || !filters.sources.isEmpty {
+                    if !sectionEntries.isEmpty || filters.isActive {
                         Label("No matching articles", systemImage: "line.3.horizontal.decrease.circle")
                     } else if archived {
                         Label("Archive is empty", systemImage: "archivebox")
@@ -259,7 +287,7 @@ private struct LibraryTabs: View {
                         }
                     }
                 } description: {
-                    if filters.read != .all || filters.age != .all || !filters.sources.isEmpty { Text("Try changing your filters.") }
+                    if filters.isActive { Text("Try changing your filters.") }
                     else if archived { Text("Archived articles appear here.") }
                     else if saved == false {
                         if gmail.hasStoredSession || gmail.account != nil {
@@ -276,8 +304,17 @@ private struct LibraryTabs: View {
             ForEach(entries) { article in row(article) }
         }
         .listStyle(.plain)
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if active && searching {
+                LibrarySearchField(text: $searchText, results: $searchResults, store: store,
+                                   articles: allEntries,
+                                   placeholder: archived ? "Search Archive" : saved == true ? "Search Saved" : "Search Inbox",
+                                   selecting: selecting, close: closeSearch)
+            }
+        }
         .onChange(of: entries.map(\.id)) { _, visibleIDs in
-            selected.formIntersection(visibleIDs)
+            if active { selected.formIntersection(visibleIDs) }
         }
         .confirmationDialog("Delete selected articles?", isPresented: $confirmingBulkDelete, titleVisibility: .visible) {
             Button("Delete \(selected.count) articles", role: .destructive) {
@@ -337,13 +374,35 @@ private struct LibraryTabs: View {
                     .accessibilityLabel("Done").actionHint("Done")
                 }
             } else {
-                if !entries.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Select") { selecting = true }
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: 0) {
+                        if !entries.isEmpty || searching {
+                            Button { selecting = true } label: {
+                                Image(systemName: "checkmark.circle").frame(width: 44, height: 44)
+                            }
+                            .accessibilityLabel("Select").actionHint("Select")
+                            .disabled(entries.isEmpty)
+                        }
+                        Button {
+                            if searching { closeSearch() } else { searching = true }
+                        } label: {
+                            Image(systemName: searching ? "magnifyingglass.circle.fill" : "magnifyingglass")
+                                .frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("Search").actionHint("Search")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
+                    LibrarySortMenu(order: Binding(
+                        get: { store.sortOrder(for: section) },
+                        set: { order in perform { try store.setSortOrder(order, for: section) } }
+                    ))
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        Toggle(isOn: $filters.favoritesOnly) {
+                            Label("Favorites only (\(filters.favoriteCount(items, now: now)))", systemImage: "star")
+                        }
                         Picker("Reading status", selection: $filters.read) {
                             ForEach(LibraryFilters.Read.allCases, id: \.self) { value in
                                 Text("\(value.rawValue) (\(filters.readCount(value, items: items, now: now)))").tag(value)
@@ -371,7 +430,7 @@ private struct LibraryTabs: View {
                             }
                         }
 
-                    } label: { Image(systemName: filters.read != .all || filters.age != .all || !filters.sources.isEmpty ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
+                    } label: { Image(systemName: filters.isActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
                     .accessibilityLabel("Filter articles")
                     .actionHint("Filter articles")
                 }
@@ -384,7 +443,7 @@ private struct LibraryTabs: View {
             Image("LibraryIcon").resizable().scaledToFit()
                 .frame(width: 28, height: 28).clipShape(RoundedRectangle(cornerRadius: 6))
                 .accessibilityHidden(true)
-            Text(selecting ? "\(selected.count) selected" : archived ? "Archive" : (saved == true ? "Saved" : (saved == false ? "Inbox" : "Pelican Reader")))
+            Text(selecting ? "\(selected.count) selected" : archived ? "Archive" : (saved == true ? "Saved" : "Inbox"))
                 .font(.title3.bold()).lineLimit(1)
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -394,6 +453,7 @@ private struct LibraryTabs: View {
 
     private func row(_ article: LibraryArticle) -> some View {
         let title = article.displayTitle
+        let priority = store.priority(for: article)
         let progress = min(1, max(0, article.readingProgress ?? 0))
         return Button {
             if selecting {
@@ -411,6 +471,10 @@ private struct LibraryTabs: View {
                     Text(title).font(.headline.weight(article.isRead ? .regular : .semibold)).foregroundStyle(.primary)
                     HStack(spacing: 7) {
                         if !article.isRead { Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(Color.accentColor) }
+                        if article.isFavorite {
+                            Image(systemName: "star.fill").foregroundStyle(.yellow)
+                        }
+                        PriorityIndicator(priority: priority)
                         Text(shortDate(article.displayDate))
                         if let minutes = article.readingMetadata?.minutes { Text("·"); Text("\(minutes) min") }
                         Spacer(minLength: 4)
@@ -438,7 +502,7 @@ private struct LibraryTabs: View {
             }.padding(.vertical, 7).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(title), \(article.displaySource), \(article.isRead ? "Read" : "Unread"), \(status(of: article))")
+        .accessibilityLabel("\(title), \(article.displaySource), \(article.isRead ? "Read" : "Unread"), \(status(of: article)), \(priority.label) priority\(article.isFavorite ? ", Favorite" : "")")
         .accessibilityValue(progress > 0 ? "\(Int((progress * 100).rounded()))% read" : "")
         .contextMenu { menu(article) }
         .swipeActions(edge: .trailing) {
@@ -467,6 +531,23 @@ private struct LibraryTabs: View {
     private func menu(_ article: LibraryArticle) -> some View {
         Button("Select", systemImage: "checkmark.circle") { selecting = true; selected = [article.id] }
         Label(status(of: article), systemImage: statusSymbol(article))
+        Button(article.isFavorite ? "Remove favorite" : "Favorite", systemImage: article.isFavorite ? "star.slash" : "star") {
+            perform { try store.toggleFavorite(article.id) }
+        }
+        let rule = store.matchingRule(for: article)
+        ItemPriorityMenu(article: article, inherited: rule?.priority ?? .p3) { level in
+            perform { try store.setPriority(level, for: article.id) }
+        }
+        if article.newsletterID != nil {
+            Button("New newsletter rule", systemImage: "envelope.badge") {
+                rulePresentation = RulePresentation(article: article)
+            }
+            if let rule {
+                Button("Edit matching rule", systemImage: "pencil") {
+                    rulePresentation = RulePresentation(article: article, rule: rule)
+                }
+            }
+        }
         Button(article.isRead ? "Mark unread" : "Mark read", systemImage: "envelope") { perform { try store.toggleRead(article.id) } }
         Button(article.isArchived ? "Unarchive" : "Archive", systemImage: "archivebox") { toggleArchive(article) }
         if !article.isSaved { Button("Move to Saved", systemImage: "bookmark") { perform { try store.moveToSaved(article.id) } } }
@@ -555,6 +636,11 @@ private struct LibraryTabs: View {
                     set: { enabled in perform { try store.setSplitInbox(enabled) }; if !enabled && tab == .saved { tab = .inbox } }
                 ))
                 .accessibilityIdentifier("split-inbox")
+                NavigationLink {
+                    NewsletterRulesView(store: store)
+                } label: {
+                    Label("Newsletter priorities", systemImage: "flag")
+                }
             }
             PublisherWebsitesSection(store: store, refreshToken: browser != nil || addingPublisher) { url in
                 browser = BrowserRequest(url: url)

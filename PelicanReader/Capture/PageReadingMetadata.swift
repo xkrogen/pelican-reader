@@ -9,15 +9,18 @@ struct PageReadingMetadata: Codable, Equatable, Sendable {
     let wordCount: Int?
     let icon: Data?
     let senderDomain: String?
+    let senderAddress: String?
 
     var minutes: Int? {
         guard let wordCount, wordCount > 0 else { return nil }
         return Int(ceil(Double(wordCount) / 225))
     }
 
-    init(publishedAt: Date?, text: String?, sourceName: String? = nil, receivedAt: Date? = nil, icon: Data? = nil, senderDomain: String? = nil) {
+    init(publishedAt: Date?, text: String?, sourceName: String? = nil, receivedAt: Date? = nil, icon: Data? = nil,
+         senderDomain: String? = nil, senderAddress: String? = nil) {
         self.icon = icon
         self.senderDomain = senderDomain
+        self.senderAddress = senderAddress
         self.sourceName = sourceName?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.receivedAt = receivedAt
         self.publishedAt = publishedAt
@@ -30,19 +33,23 @@ struct PageReadingMetadata: Codable, Equatable, Sendable {
     }
 
     func withIcon(_ icon: Data?) -> Self {
-        Self(publishedAt: publishedAt, sourceName: sourceName, receivedAt: receivedAt, wordCount: wordCount, icon: icon, senderDomain: senderDomain)
+        Self(publishedAt: publishedAt, sourceName: sourceName, receivedAt: receivedAt, wordCount: wordCount, icon: icon,
+             senderDomain: senderDomain, senderAddress: senderAddress)
     }
 
     func withSenderDomain(_ senderDomain: String?) -> Self {
-        Self(publishedAt: publishedAt, sourceName: sourceName, receivedAt: receivedAt, wordCount: wordCount, icon: icon, senderDomain: senderDomain)
+        Self(publishedAt: publishedAt, sourceName: sourceName, receivedAt: receivedAt, wordCount: wordCount, icon: icon,
+             senderDomain: senderDomain, senderAddress: senderAddress)
     }
 
-    private init(publishedAt: Date?, sourceName: String?, receivedAt: Date?, wordCount: Int?, icon: Data?, senderDomain: String?) {
+    private init(publishedAt: Date?, sourceName: String?, receivedAt: Date?, wordCount: Int?, icon: Data?,
+                 senderDomain: String?, senderAddress: String?) {
         self.publishedAt = publishedAt
         self.sourceName = sourceName
         self.receivedAt = receivedAt
         self.wordCount = wordCount
         self.senderDomain = senderDomain
+        self.senderAddress = senderAddress
         self.icon = icon
     }
 

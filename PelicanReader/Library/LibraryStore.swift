@@ -13,10 +13,13 @@ struct LibraryArticle: Codable, Identifiable, Equatable {
     var isRead: Bool
     var isArchived: Bool
     let newsletterID: String?
+    var priorityOverride: ReadingPriority?
 
+    fileprivate var favorite: Bool?
     fileprivate var movedToSaved: Bool?
     fileprivate var newsletterCacheVersion: Int?
 
+    var isFavorite: Bool { favorite ?? false }
     var isSaved: Bool { newsletterID == nil || movedToSaved == true }
     var displayDate: Date { newsletterID == nil ? addedAt : readingMetadata?.receivedAt ?? addedAt }
 
@@ -103,6 +106,8 @@ private struct LibraryDocument: Codable {
     var publisherLogins: [PublisherLogin]?
     var splitInbox: Bool?
     var newsletterLabel: String?
+    var priorityRules: [NewsletterRule]?
+    var sortOrders: [String: LibrarySort]?
 }
 
 @MainActor
@@ -114,7 +119,8 @@ final class LibraryStore {
     private var publisherIcons: [String: SourceIcon.Favicon] = [:]
     @ObservationIgnored private var retryAfter: [String: Date] = [:]
     private let metadataURL: URL
-    private let snapshotDirectory: URL
+    let snapshotDirectory: URL
+    private(set) var snapshotRevision = 0
 
     var articles: [LibraryArticle] { document.articles }
     func sourceIcon(for article: LibraryArticle) -> Data? {
@@ -148,6 +154,69 @@ final class LibraryStore {
     var publisherLogins: [PublisherLogin] { document.publisherLogins ?? [] }
     var splitInbox: Bool { document.splitInbox ?? false }
     var newsletterLabel: String { document.newsletterLabel ?? "newsletters" }
+    var priorityRules: [NewsletterRule] { document.priorityRules ?? [] }
+
+    func priority(for article: LibraryArticle) -> ReadingPriority {
+        article.priorityOverride ?? matchingRule(for: article)?.priority ?? .p3
+    }
+
+    func matchingRule(for article: LibraryArticle) -> NewsletterRule? {
+        priorityRules.lazy.filter { $0.matches(article) }.max { $0.specificity < $1.specificity }
+    }
+
+    func setPriority(_ priority: ReadingPriority?, for id: UUID) throws {
+        try update(id) { $0.priorityOverride = priority }
+    }
+
+    func saveRule(_ rule: NewsletterRule) throws {
+        let pattern = rule.normalizedPattern
+        guard !pattern.isEmpty else { throw LibraryError.emptyPriorityRulePattern }
+        var rules = priorityRules
+        guard !rules.contains(where: { $0.id != rule.id && $0.kind == rule.kind && $0.normalizedPattern == pattern }) else {
+            throw LibraryError.duplicatePriorityRule
+        }
+        var updated = rule
+        updated.pattern = rule.pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let index = rules.firstIndex(where: { $0.id == rule.id }) {
+            rules[index] = updated
+        } else {
+            rules.append(updated)
+        }
+        try edit { $0.priorityRules = rules }
+    }
+
+    func deleteRule(_ id: UUID) throws {
+        try edit { $0.priorityRules = priorityRules.filter { $0.id != id } }
+    }
+
+    func sortOrder(for section: LibrarySection) -> LibrarySort {
+        document.sortOrders?[section.rawValue] ?? .recency
+    }
+
+    func setSortOrder(_ sort: LibrarySort, for section: LibrarySection) throws {
+        guard sort != sortOrder(for: section) else { return }
+        var orders = document.sortOrders ?? [:]
+        orders[section.rawValue] = sort
+        try edit { $0.sortOrders = orders }
+    }
+
+    func sorted(_ articles: [LibraryArticle], by sort: LibrarySort) -> [LibraryArticle] {
+        switch sort {
+        case .recency:
+            return articles.sorted { $0.displayDate > $1.displayDate }
+        case .priority:
+            return articles.map { (article: $0, priority: priority(for: $0).rawValue) }.sorted { first, second in
+                if first.priority != second.priority { return first.priority < second.priority }
+                return first.article.displayDate > second.article.displayDate
+            }.map(\.article)
+        case .title, .source:
+            return articles.map { (article: $0, label: sort == .title ? $0.displayTitle : $0.displaySource) }.sorted { first, second in
+                let comparison = first.label.localizedStandardCompare(second.label)
+                if comparison != .orderedSame { return comparison == .orderedAscending }
+                return first.article.displayDate > second.article.displayDate
+            }.map(\.article)
+        }
+    }
 
     init(metadataDirectory: URL, snapshotDirectory: URL) throws {
         metadataURL = metadataDirectory.appending(path: "Library.json")
@@ -328,6 +397,7 @@ final class LibraryStore {
         }
         try FileManager.default.createDirectory(at: snapshotDirectory, withIntermediateDirectories: true)
         try data.write(to: snapshotFile(for: id), options: .atomic)
+        snapshotRevision += 1
         if let icon, (try? icon.data.write(to: iconFile(for: id), options: .atomic)) != nil {
             icons[id] = icon
         } else {
@@ -364,6 +434,10 @@ final class LibraryStore {
         try update(id) { $0.isRead.toggle() }
     }
 
+    func toggleFavorite(_ id: UUID) throws {
+        try update(id) { $0.favorite = !$0.isFavorite }
+    }
+
     func toggleArchive(_ id: UUID) throws {
         try update(id) { $0.isArchived.toggle() }
     }
@@ -382,7 +456,7 @@ final class LibraryStore {
         if FileManager.default.fileExists(atPath: icon.path(percentEncoded: false)) {
             try FileManager.default.removeItem(at: icon)
         }
-        sizes.removeValue(forKey: id)
+        if sizes.removeValue(forKey: id) != nil { snapshotRevision += 1 }
         if icons.removeValue(forKey: id) != nil { indexIconHosts() }
     }
 
@@ -419,6 +493,7 @@ final class LibraryStore {
     }
 
     func refreshCacheIndex() throws {
+        snapshotRevision += 1
         try reconcileSnapshots()
         try loadIcons()
         try trimCache()
@@ -428,6 +503,8 @@ final class LibraryStore {
     private static func decode(_ data: Data) throws -> LibraryDocument {
         var value = try JSONDecoder().decode(LibraryDocument.self, from: data)
         let publisherIDs = (value.publisherLogins ?? []).map(\.id)
+        let rules = value.priorityRules ?? []
+        let rulesByKind = Dictionary(grouping: rules, by: \.kind)
         if let label = value.newsletterLabel {
             guard !label.isEmpty, label.utf8.count <= 255,
                   !label.contains(where: \.isNewline),
@@ -437,6 +514,11 @@ final class LibraryStore {
         }
         guard value.version == 1, value.cacheLimitBytes > 0,
               Set(publisherIDs).count == publisherIDs.count,
+              Set(rules.map(\.id)).count == rules.count,
+              rulesByKind.values.allSatisfy({ rules in
+                  let patterns = Set(rules.map(\.normalizedPattern))
+                  return !patterns.contains("") && patterns.count == rules.count
+              }),
               Set(value.articles.map(\.id)).count == value.articles.count,
               value.articles.allSatisfy({ article in
                   LinkInput.parse(article.requestedURL.absoluteString) != nil
@@ -615,6 +697,8 @@ enum LibraryError: LocalizedError {
     case restoreRequiresEmptyLibrary
     case offlineCopyExists
     case invalidNewsletterLabel
+    case emptyPriorityRulePattern
+    case duplicatePriorityRule
 
     var errorDescription: String? {
         switch self {
@@ -624,6 +708,8 @@ enum LibraryError: LocalizedError {
         case .restoreRequiresEmptyLibrary: "A backup can be restored only into an empty library."
         case .offlineCopyExists: "This article already has an offline copy. Clear it to save a new one."
         case .invalidNewsletterLabel: "Enter a Gmail label name."
+        case .emptyPriorityRulePattern: "Enter a value for this newsletter rule."
+        case .duplicatePriorityRule: "A newsletter priority rule already uses this match. Edit that rule to change its priority."
         }
     }
 }

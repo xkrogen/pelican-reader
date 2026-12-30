@@ -162,6 +162,7 @@ struct NewsletterContent {
         let title = subject.flatMap { $0.isEmpty ? nil : $0 } ?? "Newsletter"
         let identity = GmailNewsletterID(accountID: accountID, messageID: message.id)
         let url = URL(string: "https://example.invalid/newsletter")!
+        let mailbox = Self.senderMailbox(headers: message.payload.headers)
         let sender = Self.senderName(message.payload.header("From"))
         let received = message.internalDate.flatMap(Int64.init).map {
             Date(timeIntervalSince1970: Double($0) / 1000)
@@ -172,7 +173,7 @@ struct NewsletterContent {
                                    readingMetadata: PageReadingMetadata(publishedAt: nil,
                                                                         text: plain ?? html.flatMap(NewsletterOfflineImages.readableText),
                                                                         sourceName: sender, receivedAt: received,
-                                                                        senderDomain: Self.senderDomain(headers: message.payload.headers)))
+                                                                        senderDomain: mailbox?.domain, senderAddress: mailbox?.address))
         )
     }
 
@@ -188,24 +189,33 @@ struct NewsletterContent {
     }
 
     static func senderDomain(headers: [GmailMessage.Part.Header]?) -> String? {
+        senderMailbox(headers: headers)?.domain
+    }
+
+    private static func senderMailbox(headers: [GmailMessage.Part.Header]?) -> (address: String, domain: String)? {
         let from = headers?.filter { $0.name.caseInsensitiveCompare("From") == .orderedSame }
         guard from?.count == 1 else { return nil }
-        return senderDomain(from?.first?.value)
+        return senderMailbox(from?.first?.value)
+    }
+
+    static func senderDomain(_ from: String?) -> String? {
+        senderMailbox(from)?.domain
     }
 
     // Accept a single unambiguous mailbox, never an address embedded in a display name.
-    static func senderDomain(_ from: String?) -> String? {
+    private static func senderMailbox(_ from: String?) -> (address: String, domain: String)? {
         guard let from else { return nil }
         let value = from.trimmingCharacters(in: .whitespacesAndNewlines)
         let pattern = #"^(?:(?:"[^"\r\n]*"|[^<>",\r\n]+)?\s*<)?([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+)@([A-Za-z0-9.-]+)>?$"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
+              let localRange = Range(match.range(at: 1), in: value),
               let domainRange = Range(match.range(at: 2), in: value) else { return nil }
         // Angle brackets must be paired; reject lists and malformed headers.
         guard value.contains("<") == value.hasSuffix(">") else { return nil }
         let domain = String(value[domainRange]).lowercased()
         guard let url = NewsletterImageRequest.eligible("https://\(domain)/"), url.host == domain else { return nil }
-        return domain
+        return (String(value[localRange]) + "@" + domain, domain)
     }
 
     private static func senderName(_ from: String?) -> String? {

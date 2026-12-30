@@ -96,6 +96,8 @@ extension NewsletterPrototypeTests {
         })
         let snapshot = newsletter.snapshot
         #expect(snapshot.readingMetadata?.sourceName == "Le Journal du Marché")
+        #expect(snapshot.readingMetadata?.senderAddress == "newsletter@example.com")
+        #expect(snapshot.readingMetadata?.withIcon(nil).withSenderDomain("example.com").senderAddress == "newsletter@example.com")
         #expect(snapshot.readingMetadata?.receivedAt == Date(timeIntervalSince1970: 1_765_987_780))
         #expect(snapshot.readingMetadata?.minutes == 1)
         #expect(snapshot.format == .webArchive)

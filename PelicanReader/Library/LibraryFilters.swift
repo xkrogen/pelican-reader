@@ -15,6 +15,7 @@ struct LibraryFilters {
         let source: String
         let isRead: Bool
         let date: Date
+        var isFavorite: Bool = false
     }
     struct SourceCount: Identifiable {
         let source: String
@@ -24,12 +25,20 @@ struct LibraryFilters {
     var read: Read = .all
     var age: Age = .all
     var sources: Set<String> = []
+    var favoritesOnly = false
+
+    var isActive: Bool { read != .all || age != .all || !sources.isEmpty || favoritesOnly }
 
     func matches(_ item: Item, ignoringRead: Bool = false, ignoringAge: Bool = false,
-                 ignoringSources: Bool = false, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+                 ignoringSources: Bool = false, ignoringFavorites: Bool = false, now: Date = Date(), calendar: Calendar = .current) -> Bool {
         (ignoringRead || read == .all || (read == .read) == item.isRead) &&
         (ignoringAge || age.contains(item.date, now: now, calendar: calendar)) &&
-        (ignoringSources || sources.isEmpty || sources.contains(item.source))
+        (ignoringSources || sources.isEmpty || sources.contains(item.source)) &&
+        (ignoringFavorites || !favoritesOnly || item.isFavorite)
+    }
+
+    func favoriteCount(_ items: [Item], now: Date = Date()) -> Int {
+        items.filter { $0.isFavorite && matches($0, ignoringFavorites: true, now: now) }.count
     }
 
     func sourceCounts(_ items: [Item], now: Date = Date()) -> [SourceCount] {
@@ -48,5 +57,5 @@ struct LibraryFilters {
 }
 
 extension LibraryArticle {
-    var filterItem: LibraryFilters.Item { .init(source: displaySource, isRead: isRead, date: displayDate) }
+    var filterItem: LibraryFilters.Item { .init(source: displaySource, isRead: isRead, date: displayDate, isFavorite: isFavorite) }
 }

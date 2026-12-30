@@ -30,7 +30,9 @@ Pelican keeps a reading list and a cache of downloaded pages on your device. It 
 
 Pelican remembers where you left off in each article and newsletter. A thin bar under the title and details shows your position. Marking an article unread keeps your place.
 
-Filter the library by age, read status and source. Source counts update as you narrow the list. Keep newsletters and links together or split them into **Inbox** and **Saved**.
+Keep newsletters and links together or split them into **Inbox** and **Saved**. Tap the magnifying glass to search the current list, including downloaded text. Narrow results by age, read status, source or **Favorites only**. Counts update as you search and filter.
+
+Long-press an item to star it or set its priority. For a recurring newsletter, choose **New newsletter rule** to match a sender, title prefix or exact title. Review and edit rules in **Settings → Newsletter priorities**. Each list remembers how you sort it by recency, priority, title or source.
 
 ## Run it locally
 
@@ -51,7 +53,7 @@ Choose the **PelicanReader** scheme, select an iPhone simulator and press **⌘R
 - **Publishers** — Use **Settings → Add Login** to sign in directly on a site you subscribe to. Live previews, the browser and offline downloads share that session. A question mark means Pelican can’t verify your login. Saved pages open in an isolated reader. An expired session may require a fresh login.
 - **Newsletters** — Optional Gmail integration uses your own iOS OAuth client. It requests read-only Gmail access and imports the last seven days from a label you choose. Settings shows the last successful fetch for that label. Tap the circular arrows to refresh. The newsletter image setting also controls fetching favicons from sender websites. Cached icons remain available offline.
 - **Network activity** — Capturing content contacts its hosts. A remote image URL may identify its recipient. Tapping a link while online can contact redirect services and the destination for its title before you choose an action. A newsletter service may count this as a click.
-- **Storage** — The default cache limit is 1 GB. Export a library backup from Settings to keep links, titles, read state and newsletter identifiers. Backups exclude downloaded content and login sessions. Keep exports private.
+- **Storage** — The default cache limit is 1 GB. Export a library backup from Settings to keep links, titles, read state, favorites, priority rules, sender details and newsletter identifiers. Backups exclude downloaded content and login sessions. Keep exports private.
 
 ## What to expect
 
