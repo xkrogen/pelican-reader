@@ -10,20 +10,13 @@ final class PelicanReaderUITests: XCTestCase {
         let article = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Pelican Post")).firstMatch
         XCTAssertTrue(article.waitForExistence(timeout: 5))
         XCTAssertTrue(article.label.contains("Unread"))
-        revealTrailingAction(on: article)
-        let markRead = app.buttons["Read"]
-        XCTAssertTrue(markRead.waitForExistence(timeout: 3))
-        markRead.tap()
+        dragRow(article, right: true, fraction: 0.27)
         XCTAssertFalse(article.label.contains("Unread"))
-        revealTrailingAction(on: article)
-        XCTAssertTrue(app.buttons["Unread"].waitForExistence(timeout: 3))
-        app.buttons["Unread"].tap()
+        dragRow(article, right: true, fraction: 0.27)
+        XCTAssertTrue(article.label.contains("Unread"))
 
-        revealLeadingAction(on: article)
-        let archive = app.buttons.matching(identifier: "Archive").allElementsBoundByIndex
-            .first { !$0.frame.intersects(app.tabBars.firstMatch.frame) }
-        XCTAssertNotNil(archive)
-        archive?.tap()
+        dragRow(article, right: true, fraction: 0.68)
+        XCTAssertTrue(article.waitForNonExistence(timeout: 5))
         app.tabBars.buttons["Archive"].tap()
         XCTAssertTrue(article.waitForExistence(timeout: 5))
 
@@ -31,12 +24,72 @@ final class PelicanReaderUITests: XCTestCase {
         app.launch()
         app.tabBars.buttons["Archive"].tap()
         XCTAssertTrue(article.waitForExistence(timeout: 5))
-        revealLeadingAction(on: article)
-        let unarchive = app.buttons["Unarchive"]
-        XCTAssertTrue(unarchive.waitForExistence(timeout: 3))
-        unarchive.tap()
+        dragRow(article, right: true, fraction: 0.68)
+        XCTAssertTrue(article.waitForNonExistence(timeout: 5))
         app.tabBars.buttons["Inbox"].tap()
         XCTAssertTrue(article.waitForExistence(timeout: 5))
+    }
+
+    func testFavoriteAndPrioritySwipes() throws {
+        let app = isolatedApp()
+        app.launchArguments.append("-enable-test-fixtures")
+        app.launch()
+        importNewsletter(in: app)
+        let article = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Pelican Post")).firstMatch
+        XCTAssertTrue(article.waitForExistence(timeout: 5))
+
+        dragRow(article, right: false, fraction: 0.27)
+        XCTAssertTrue(article.label.contains("Favorite"))
+        dragRow(article, right: false, fraction: 0.27)
+        XCTAssertFalse(article.label.contains("Favorite"))
+
+        dragRow(article, right: false, fraction: 0.68)
+        XCTAssertTrue(app.buttons["P2 · High"].waitForExistence(timeout: 5))
+        app.buttons["P2 · High"].tap()
+        XCTAssertTrue(article.waitForExistence(timeout: 5))
+        XCTAssertTrue(article.label.contains("P2 · High"))
+
+        dragRow(article, right: false, fraction: 0.68)
+        let option = app.buttons["P1 · Highest"]
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        if app.buttons["Cancel"].exists {
+            app.buttons["Cancel"].tap()
+        } else {
+            // A compact popover omits Cancel and dismisses on an outside tap.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.8)).tap()
+        }
+        XCTAssertTrue(option.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(article.label.contains("P2 · High"))
+
+        dragRow(article, right: true, points: 35)
+        dragRow(article, right: false, points: 35)
+        XCTAssertTrue(article.label.contains("Unread"))
+        XCTAssertFalse(article.label.contains("Favorite"))
+        XCTAssertTrue(article.label.contains("P2 · High"))
+    }
+
+    func testCustomSwipeSettingsSurviveRelaunch() throws {
+        let app = isolatedApp()
+        app.launchArguments.append("-enable-test-fixtures")
+        app.launch()
+        importNewsletter(in: app)
+        app.tabBars.buttons["Settings"].tap()
+        let settings = app.buttons["Swipe actions"]
+        if !settings.isHittable { app.swipeDown() }
+        settings.tap()
+        app.buttons["swipe.rightShort"].tap()
+        app.buttons["Toggle favorite"].tap()
+        app.buttons["swipe.rightLong"].tap()
+        app.buttons["Same as short swipe"].tap()
+        app.terminate()
+        app.launch()
+        let article = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Pelican Post")).firstMatch
+        XCTAssertTrue(article.waitForExistence(timeout: 5))
+        dragRow(article, right: true, fraction: 0.27)
+        XCTAssertTrue(article.label.contains("Favorite"))
+        dragRow(article, right: true, fraction: 0.68)
+        XCTAssertFalse(article.label.contains("Favorite"))
+        XCTAssertTrue(article.label.contains("Unread"))
     }
 
     func testSplitInboxMoveAndFilter() throws {
@@ -386,8 +439,9 @@ final class PelicanReaderUITests: XCTestCase {
             .press(forDuration: 0.05, thenDragTo: element.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)))
     }
 
-    private func revealLeadingAction(on element: XCUIElement) {
-        element.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5))
-            .press(forDuration: 0.05, thenDragTo: element.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)))
+    private func dragRow(_ element: XCUIElement, right: Bool, fraction: CGFloat = 0, points: CGFloat? = nil) {
+        let start = element.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.15 : 0.85, dy: 0.5))
+        let distance = points ?? (element.frame.width * fraction)
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: right ? distance : -distance, dy: 0)))
     }
 }

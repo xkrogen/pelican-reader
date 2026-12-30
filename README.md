@@ -32,6 +32,8 @@ Pelican remembers where you left off in each article and newsletter. A thin bar 
 
 Keep newsletters and links together or split them into **Inbox** and **Saved**. Tap the magnifying glass to search the current list, including downloaded text. Narrow results by age, read status, source or **Favorites only**. Counts update as you search and filter.
 
+Swipe right a short distance to toggle read status or keep going to archive. Swipe left to toggle a favorite or keep going to choose a priority. Release to act, or slide back to cancel. Customize all four gestures in **Settings → Swipe actions**.
+
 Long-press an item to star it or set its priority. For a recurring newsletter, choose **New newsletter rule** to match a sender, title prefix or exact title. Review and edit rules in **Settings → Newsletter priorities**. Each list remembers how you sort it by recency, priority, title or source.
 
 ## Run it locally

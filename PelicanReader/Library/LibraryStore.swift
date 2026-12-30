@@ -108,6 +108,7 @@ private struct LibraryDocument: Codable {
     var newsletterLabel: String?
     var priorityRules: [NewsletterRule]?
     var sortOrders: [String: LibrarySort]?
+    var swipePreferences: SwipePreferences?
 }
 
 @MainActor
@@ -155,6 +156,12 @@ final class LibraryStore {
     var splitInbox: Bool { document.splitInbox ?? false }
     var newsletterLabel: String { document.newsletterLabel ?? "newsletters" }
     var priorityRules: [NewsletterRule] { document.priorityRules ?? [] }
+    var swipePreferences: SwipePreferences { document.swipePreferences ?? .defaults }
+
+    func setSwipePreferences(_ preferences: SwipePreferences) throws {
+        guard preferences != swipePreferences else { return }
+        try edit { $0.swipePreferences = preferences }
+    }
 
     func priority(for article: LibraryArticle) -> ReadingPriority {
         article.priorityOverride ?? matchingRule(for: article)?.priority ?? .p3

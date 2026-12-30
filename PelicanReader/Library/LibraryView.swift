@@ -501,25 +501,31 @@ private struct LibraryTabs: View {
                         .accessibilityHidden(true)
                     }
                 }
-            }.padding(.vertical, 7).contentShape(Rectangle())
+            }.padding(.vertical, 18).padding(.horizontal, 16).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(title), \(article.displaySource), \(article.isRead ? "Read" : "Unread"), \(status(of: article)), \(priority.label) priority\(article.isFavorite ? ", Favorite" : "")")
         .accessibilityValue(progress > 0 ? "\(Int((progress * 100).rounded()))% read" : "")
         .contextMenu { menu(article) }
-        .swipeActions(edge: .trailing) {
-            if !selecting {
-                Button { perform { try store.toggleRead(article.id) } } label: {
-                    Label(article.isRead ? "Unread" : "Read", systemImage: "envelope")
-                }.tint(.blue)
-            }
-        }
-        .swipeActions(edge: .leading) {
-            if !selecting {
-                Button { toggleArchive(article) } label: {
-                    Label(article.isArchived ? "Unarchive" : "Archive", systemImage: "archivebox")
-                }.tint(.accentColor)
-            }
+        .modifier(ArticleSwipe(
+            article: article, cached: store.isCached(article.id), preferences: store.swipePreferences,
+            selecting: selecting, inherited: store.matchingRule(for: article)?.priority ?? .p3,
+            perform: { action in swipe(action, on: article) },
+            setPriority: { level in perform { try store.setPriority(level, for: article.id) } }
+        ))
+    }
+
+    private func swipe(_ action: LibrarySwipeAction, on article: LibraryArticle) {
+        switch action {
+        case .toggleRead: perform { try store.toggleRead(article.id) }
+        case .archive: toggleArchive(article)
+        case .favorite: perform { try store.toggleFavorite(article.id) }
+        case .moveToSaved: perform { try store.moveToSaved(article.id) }
+        case .delete: stopCopy(article); perform { try store.delete(article.id) }
+        case .copyURL: UIPasteboard.general.string = article.sourceURL.absoluteString
+        case .openOriginal: browser = BrowserRequest(url: article.sourceURL, articleID: article.id)
+        case .offlineCopy: fetchCopy(article)
+        case .priority, .none, .sameAsShort: break
         }
     }
 
@@ -642,6 +648,11 @@ private struct LibraryTabs: View {
                     set: { enabled in perform { try store.setSplitInbox(enabled) }; if !enabled && tab == .saved { tab = .inbox } }
                 ))
                 .accessibilityIdentifier("split-inbox")
+                NavigationLink {
+                    SwipeSettingsView(store: store)
+                } label: {
+                    Label("Swipe actions", systemImage: "arrow.left.and.right")
+                }
                 NavigationLink {
                     NewsletterRulesView(store: store)
                 } label: {
