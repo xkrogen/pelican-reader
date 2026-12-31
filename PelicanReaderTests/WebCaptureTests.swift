@@ -251,6 +251,28 @@ final class WebCaptureTests: XCTestCase {
     }
 
     @MainActor
+    func testQueuedCaptureFollowsScriptRedirectAfterReconnect() async throws {
+        let base = try await fixtureBase()
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try LibraryStore(metadataDirectory: directory.appending(path: "meta"),
+                                     snapshotDirectory: directory.appending(path: "cache"))
+        let id = try store.saveLink(base.appending(path: "start"))
+        let queue = CaptureQueue(networkAvailable: false)
+        queue.enqueueInbox(in: store)
+        XCTAssertEqual(queue.states[id], .waitingForConnection)
+        queue.setNetworkAvailable(true, in: store)
+        let deadline = ContinuousClock.now + .seconds(50)
+        while queue.states[id] != nil, ContinuousClock.now < deadline {
+            if case .failed(let message) = queue.states[id] { return XCTFail(message) }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let copy = try XCTUnwrap(store.readSnapshot(for: id))
+        XCTAssertEqual(copy.originalURL.path, "/article")
+        XCTAssertEqual(copy.title, "The Last Light at Harbor Point")
+    }
+
+    @MainActor
     func testQueuedCaptureReusesPublisherSessionAndKeepsResponsiveAndLazyImages() async throws {
         let base = try await fixtureBase()
         let trial = [URLQueryItem(name: "trial", value: UUID().uuidString.lowercased())]

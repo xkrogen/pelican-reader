@@ -136,10 +136,22 @@ final class CaptureQueue {
     }
 
     private static func capture(_ url: URL, in browser: CaptureBrowser, publishers: [PublisherLogin]) async throws -> PageSnapshot {
+        // WebKit can suspend a detached view during script redirects. Keep the capture
+        // in the foreground scene behind the app, outside hit testing and VoiceOver.
+        let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }?.keyWindow
+        let view = browser.webView
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        view.alpha = 0.01
+        window?.insertSubview(view, at: 0)
+        defer {
+            view.stopLoading()
+            view.removeFromSuperview()
+        }
         browser.navigate(to: url, readerPublishers: publishers)
-        defer { browser.webView.stopLoading() }
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(15)
+        let deadline = clock.now + .seconds(25)
         var settledAt: ContinuousClock.Instant?
         while clock.now < deadline {
             if browser.isLoading {
