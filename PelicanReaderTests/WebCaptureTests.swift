@@ -154,7 +154,19 @@ final class WebCaptureTests: XCTestCase {
 
         let snapshot = try await browser.takeSnapshot()
         XCTAssertNil(snapshot.interactive, "The same-origin bundle cannot serve the feature stylesheet.")
-        let beforeReplay = try await fixtureHits(base)
+        browser.webView.stopLoading()
+        // The fixture counters are shared with other WebKit views. Start measuring
+        // once they settle, then keep checking every path for requests during replay.
+        var beforeReplay = try await fixtureHits(base)
+        var unchangedSince = ContinuousClock.now
+        try await wait("fixture requests to settle before replay") {
+            let hits = try await self.fixtureHits(base)
+            if hits != beforeReplay {
+                beforeReplay = hits
+                unchangedSince = .now
+            }
+            return ContinuousClock.now - unchangedSince >= .milliseconds(400)
+        }
 
         let replay = OfflineReplay()
         replay.webView.frame = browser.webView.frame

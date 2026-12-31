@@ -149,14 +149,25 @@ struct BrowserSheet: View {
     var readerPublishers: [PublisherLogin]?
     var onSavePage: ((URL) throws -> Void)?
     var onSnapshot: ((PageSnapshot, URL?) throws -> Void)?
+    private let resumesPreview: Bool
 
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var browser = CaptureBrowser()
+    @StateObject private var browser: CaptureBrowser
     @State private var address = ""
     @State private var initialPageURL: URL?
     @State private var isCapturing = false
     @State private var savedPage: URL?
     @State private var errorMessage: String?
+
+    init(initialURL: URL?, readerPublishers: [PublisherLogin]? = nil, preview: CaptureBrowser? = nil,
+         onSavePage: ((URL) throws -> Void)? = nil, onSnapshot: ((PageSnapshot, URL?) throws -> Void)? = nil) {
+        self.initialURL = initialURL
+        self.readerPublishers = readerPublishers
+        self.onSavePage = onSavePage
+        self.onSnapshot = onSnapshot
+        resumesPreview = preview != nil
+        _browser = StateObject(wrappedValue: preview ?? CaptureBrowser())
+    }
 
     var body: some View {
         NavigationStack {
@@ -211,7 +222,10 @@ struct BrowserSheet: View {
                 }
             }
             .task {
-                if let initialURL {
+                if resumesPreview {
+                    address = (browser.webView.url ?? initialURL)?.absoluteString ?? ""
+                    initialPageURL = browser.currentURL
+                } else if let initialURL {
                     address = initialURL.absoluteString
                     browser.navigate(to: initialURL, readerPublishers: readerPublishers)
                 }
@@ -300,12 +314,12 @@ private final class ReadingCheckpoint {
 
 struct ArticleSheet: View {
     private enum LinkDestination: Identifiable {
-        case browser(URL)
+        case browser(URL, CaptureBrowser?)
         case share(URL)
 
         var id: String {
             switch self {
-            case let .browser(url): "browser:\(url)"
+            case let .browser(url, _): "browser:\(url)"
             case let .share(url): "share:\(url)"
             }
         }
@@ -385,21 +399,21 @@ struct ArticleSheet: View {
             nextDestination = nil
         }) { selection in
             ReaderLinkSheet(url: selection.url, headline: selection.headline, savedTitle: savedTitle(selection.url),
-                            isOnline: isOnline, publishers: publishers) {
+                            isOnline: isOnline, publishers: publishers) { destination in
                 do {
-                    try onSaveLink(selection.url)
+                    try onSaveLink(destination)
                     linkNotice = "Link saved"
                 } catch { saveError = error.localizedDescription }
                 link = nil
-            } open: { destination in
-                nextDestination = .browser(destination)
+            } open: { destination, preview in
+                nextDestination = .browser(destination, preview)
                 link = nil
-            } copy: {
-                UIPasteboard.general.string = selection.url.absoluteString
+            } copy: { destination in
+                UIPasteboard.general.string = destination.absoluteString
                 linkNotice = "Link copied"
                 link = nil
-            } share: {
-                nextDestination = .share(selection.url)
+            } share: { destination in
+                nextDestination = .share(destination)
                 link = nil
             }
         }
@@ -422,8 +436,8 @@ struct ArticleSheet: View {
         }
         .sheet(item: $presentedDestination) { destination in
             switch destination {
-            case let .browser(url):
-                BrowserSheet(initialURL: url, readerPublishers: publishers, onSavePage: onSaveLink)
+            case let .browser(url, preview):
+                BrowserSheet(initialURL: url, readerPublishers: publishers, preview: preview, onSavePage: onSaveLink)
             case let .share(url):
                 ActivitySheet(url: url)
             }
@@ -545,43 +559,54 @@ private struct ReaderLinkSheet: View {
     let savedTitle: String?
     let isOnline: Bool
     let publishers: [PublisherLogin]
-    let save: () -> Void
-    let open: (URL) -> Void
-    let copy: () -> Void
-    let share: () -> Void
+    let save: (URL) -> Void
+    let open: (URL, CaptureBrowser?) -> Void
+    let copy: (URL) -> Void
+    let share: (URL) -> Void
 
     @State private var detent: PresentationDetent = .height(244)
-    @State private var liveTitle: String?
-    @State private var publisherURL: URL?
+    @StateObject private var browser = CaptureBrowser(isPreview: true)
+    @State private var startedPreview = false
+    @State private var handedOff = false
+
+    private var canPreview: Bool { NewsletterImageRequest.isLivePreviewEligible(url) }
+    private var isExpanded: Bool { detent == .large }
+    private var actionURL: URL { browser.previewActionURL ?? url }
 
     var body: some View {
         VStack(spacing: 16) {
-            LinkPreviewHeader(url: url, savedTitle: savedTitle, headline: headline, isOnline: isOnline, liveTitle: liveTitle) { destination in
-                // Enter a known publisher directly so its cookies apply to the first request.
-                if destination.host != url.host, destination.scheme == "https",
-                   CaptureBrowser.canRetry(destination, publishers: publishers) {
-                    publisherURL = destination
-                }
-            }
+            LinkPreviewHeader(url: actionURL,
+                              savedTitle: actionURL == url ? savedTitle : nil,
+                              headline: actionURL == url ? headline : nil, liveTitle: browser.currentTitle)
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 18) {
-                ActionIcon(title: "Save", symbol: "tray.and.arrow.down", action: save).libraryGlass(Circle())
-                ActionIcon(title: "Open", symbol: "safari") { open(publisherURL ?? url) }.libraryGlass(Circle())
-                ActionIcon(title: "Copy", symbol: "doc.on.doc", action: copy).libraryGlass(Circle())
-                ActionIcon(title: "Share", symbol: "square.and.arrow.up", action: share).libraryGlass(Circle())
+                ActionIcon(title: "Save", symbol: "tray.and.arrow.down") { save(actionURL) }.libraryGlass(Circle())
+                ActionIcon(title: "Open", symbol: "safari", action: openPage).libraryGlass(Circle())
+                ActionIcon(title: "Copy", symbol: "doc.on.doc") { copy(actionURL) }.libraryGlass(Circle())
+                ActionIcon(title: "Share", symbol: "square.and.arrow.up") { share(actionURL) }.libraryGlass(Circle())
             }
             .foregroundStyle(Color.accentColor)
-            if detent == .large {
-                if !NewsletterImageRequest.isLivePreviewEligible(url) {
-                    ContentUnavailableView("Use Open to visit this link", systemImage: "hand.raised")
-                } else if isOnline {
-                    ExpandedPage(url: publisherURL ?? url, publishers: publishers, liveTitle: $liveTitle)
-                } else {
-                    ContentUnavailableView("Preview unavailable offline", systemImage: "wifi.slash")
+            ZStack(alignment: .top) {
+                if canPreview && isOnline {
+                    ExpandedPage(browser: browser)
+                        // Keep WebKit attached with a usable viewport while the sheet is collapsed.
+                        .frame(height: isExpanded ? nil : 640)
+                        .frame(height: isExpanded ? nil : 0, alignment: .top)
+                        .clipped()
+                        .opacity(isExpanded ? 1 : 0.01)
+                        .allowsHitTesting(isExpanded)
+                        .accessibilityHidden(!isExpanded)
                 }
-            } else {
-                Button("Swipe up to preview") { detent = .large }
-                    .font(.footnote).foregroundStyle(.secondary)
+                if isExpanded {
+                    if !canPreview {
+                        ContentUnavailableView("Use Open to visit this link", systemImage: "hand.raised")
+                    } else if !isOnline {
+                        ContentUnavailableView("Preview unavailable offline", systemImage: "wifi.slash")
+                    }
+                } else {
+                    Button("Swipe up to preview") { detent = .large }
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             }
         }
         .padding(.horizontal, 20).padding(.top, 24)
@@ -589,14 +614,34 @@ private struct ReaderLinkSheet: View {
         .presentationDetents([.height(244), .large], selection: $detent)
         .presentationDragIndicator(.visible)
         .presentationContentInteraction(.scrolls)
+        .task(id: isOnline) {
+            guard canPreview, !handedOff else { return }
+            if !isOnline {
+                browser.suspendPreview()
+                startedPreview = false
+            } else if !startedPreview {
+                browser.navigate(to: actionURL, readerPublishers: publishers)
+                startedPreview = true
+            }
+        }
+        .onDisappear {
+            if !handedOff { browser.suspendPreview() }
+        }
+    }
+
+    private func openPage() {
+        guard isOnline, startedPreview, browser.errorMessage == nil, !browser.previewNavigationPending else {
+            open(actionURL, nil)
+            return
+        }
+        handedOff = true
+        browser.openPreview()
+        open(actionURL, browser)
     }
 }
 
 private struct ExpandedPage: View {
-    let url: URL
-    let publishers: [PublisherLogin]
-    @Binding var liveTitle: String?
-    @StateObject private var browser = CaptureBrowser()
+    @ObservedObject var browser: CaptureBrowser
 
     var body: some View {
         VStack(spacing: 6) {
@@ -608,11 +653,6 @@ private struct ExpandedPage: View {
             LiveWebView(browser: browser)
                 .clipShape(RoundedRectangle(cornerRadius: 15))
         }
-        .task { browser.navigate(to: url, readerPublishers: publishers) }
-        .onChange(of: browser.currentTitle) { _, title in
-            if liveTitle == nil, let title { liveTitle = title }
-        }
-        .onDisappear { browser.webView.stopLoading() }
     }
 }
 

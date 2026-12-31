@@ -25,8 +25,10 @@ enum NewsletterImageRequest {
     static func isLivePreviewEligible(_ url: URL) -> Bool {
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-enable-test-fixtures"),
-           url.scheme == "http", url.host() == "localhost", url.port == 8765,
-           url.user == nil, url.password == nil, url.path() == "/session/redirect" { return true }
+           url.scheme == "http", url.port == 8765, url.user == nil, url.password == nil {
+            if url.host() == "localhost", url.path() == "/session/redirect" { return true }
+            if url.host() == "127.0.0.1", ["/session/article", "/feature"].contains(url.path()) { return true }
+        }
         #endif
         return previewTarget(url, allowArticleRedirects: true) != nil
     }

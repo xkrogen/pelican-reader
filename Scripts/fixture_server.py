@@ -58,6 +58,13 @@ observer.observe(detail);
 """
 SESSION_ARTICLE = ARTICLE.replace('<main>', '<main><a href="/feature">Read the chart</a>', 1)
 SESSION_ARTICLE = SESSION_ARTICLE.replace('<p class="end-marker"', LAZY_MEDIA + '<p class="end-marker"', 1)
+# The live preview must observe a title published after initial navigation.
+SESSION_DELAYED_TITLE_ARTICLE = SESSION_ARTICLE.replace(
+    '<main>', '<main><button onclick="this.textContent=&quot;Preview state retained&quot;">Mark preview</button>', 1
+).replace(
+    "<title>The Last Light at Harbor Point</title>",
+    "<title>North Coast Journal</title><script>setTimeout(() => { document.title = 'The Last Light at Harbor Point'; }, 1200)</script>",
+)
 SESSION_GATE_ARTICLE = ARTICLE.split("<script>", 1)[0] + "</body></html>"
 
 FEATURE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -225,7 +232,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 self.send_body(400, "missing trial\n", "text/plain; charset=utf-8")
                 return
             if path == "/session/redirect":
-                gate = "&mode=gate" if query.get("mode") == ["gate"] else ""
+                gate = f"&mode={query['mode'][0]}" if query.get("mode", [""])[0] in ("gate", "generic") else ""
                 self.send_response(302)
                 self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/session/article?trial={trial}{gate}")
                 self.send_header("Content-Length", "0")
@@ -234,7 +241,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 index = f"""<!doctype html><html><head><meta charset="utf-8">
                 <meta name="viewport" content="width=device-width,initial-scale=1"><style>a{{display:block;padding:16px}}</style>
                 <title>Fixture Reading List</title></head><body><main><h1>Fixture Reading List</h1>
-                <p><a href="http://localhost:{self.server.server_port}/session/redirect?trial={trial}">Protected story link</a></p>
+                <p><a href="http://localhost:{self.server.server_port}/session/redirect?trial={trial}&amp;mode=generic">Protected story link</a></p>
                 <p><a href="http://127.0.0.1:{self.server.server_port}/track/story?uid=42">Public story link</a></p>
                 </main></body></html>"""
                 self.send_body(200, index, "text/html; charset=utf-8",
@@ -248,9 +255,11 @@ class FixtureHandler(BaseHTTPRequestHandler):
             else:
                 cookie = SimpleCookie(self.headers.get("Cookie", "")).get("pelican_fixture_auth")
                 if cookie is not None and cookie.value == trial:
-                    article = SESSION_GATE_ARTICLE if query.get("mode") == ["gate"] else SESSION_ARTICLE
+                    mode = query.get("mode", [""])[0]
+                    article = (SESSION_GATE_ARTICLE if mode == "gate" else
+                               SESSION_DELAYED_TITLE_ARTICLE if mode == "generic" else SESSION_ARTICLE)
                     self.send_body(200, article, "text/html; charset=utf-8")
-                elif query.get("mode") == ["gate"]:
+                elif query.get("mode", [""])[0] in ("gate", "generic"):
                     self.send_body(200, TEASER, "text/html; charset=utf-8")
                 else:
                     self.send_body(401, "<title>Sign in</title><p>Sign in to read.</p>", "text/html; charset=utf-8")
@@ -260,7 +269,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
         elif path == "/public-preview":
-            self.send_body(200, "<html><head><title>Public Harbor Preview</title></head><body><h1>Public Harbor Preview</h1><p>A public story for link previews.</p></body></html>", "text/html; charset=utf-8")
+            self.send_body(200, "<html><head><title>Public Harbor Preview</title></head><body><h1>Public Harbor Preview</h1><p>A public story for link previews.</p><a href='/feature'>Explore the chart</a></body></html>", "text/html; charset=utf-8")
         elif path == "/assets/publisher.css":
             self.send_body(200, CSS, "text/css; charset=utf-8")
         elif path == "/assets/feature.css":

@@ -70,29 +70,28 @@ final class LinkBrowserUITests: XCTestCase {
         // accessibility tree on a cold simulator. Wait for each stage separately.
         let reader = app.webViews.firstMatch
         XCTAssertTrue(reader.waitForExistence(timeout: 20), "The saved reader did not open")
-        let publicLink = reader.links["Public story link"]
-        XCTAssertTrue(publicLink.waitForExistence(timeout: 45), "The offline document did not expose its links")
-        XCTAssertTrue(publicLink.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        publicLink.tap()
-        XCTAssertTrue(app.staticTexts["Public Harbor Preview"].waitForExistence(timeout: 15))
-        let copy = app.buttons["Copy"]
-        XCTAssertTrue(copy.waitForExistence(timeout: 5))
-        copy.tap()
-        XCTAssertTrue(app.staticTexts["Link copied"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Public Harbor Preview"].waitForNonExistence(timeout: 5))
-
+        // This is the first preview after the fixture sets its cookie.
         let protectedLink = reader.links["Protected story link"]
+        XCTAssertTrue(protectedLink.waitForExistence(timeout: 45), "The offline document did not expose its links")
         XCTAssertTrue(protectedLink.wait(for: \.isHittable, toEqual: true, timeout: 10))
         protectedLink.tap()
         let open = app.buttons["Open"]
         XCTAssertTrue(open.waitForExistence(timeout: 5))
-        XCTAssertEqual(app.staticTexts["link-preview-title"].label, "Protected story link")
+        let previewTitle = app.staticTexts["link-preview-title"]
+        XCTAssertTrue(previewTitle.wait(for: \.label, toEqual: "The Last Light at Harbor Point", timeout: 35),
+                      "The collapsed preview should show the authenticated destination title before expansion")
         app.buttons["Swipe up to preview"].tap()
         let protectedBody = app.webViews.staticTexts["The Last Light at Harbor Point"].firstMatch
         XCTAssertTrue(protectedBody.waitForExistence(timeout: 35))
+        let markPreview = app.webViews.buttons["Mark preview"].firstMatch
+        XCTAssertTrue(markPreview.waitForExistence(timeout: 10))
+        markPreview.tap()
+        XCTAssertTrue(app.webViews.buttons["Preview state retained"].firstMatch.waitForExistence(timeout: 5))
         open.tap()
         XCTAssertTrue(app.navigationBars["Browser"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.webViews.staticTexts["The Last Light at Harbor Point"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.webViews.buttons["Preview state retained"].firstMatch.waitForExistence(timeout: 10),
+                      "Open should retain the expanded preview's live page state")
         // Navigate to a short, capturable fixture and exercise the browser history.
         let browser = app.webViews
         let chart = browser.links["Read the chart"].firstMatch
@@ -122,6 +121,30 @@ final class LinkBrowserUITests: XCTestCase {
         let toolbar = app.navigationBars["Browser"]
         toolbar.buttons["Done"].tap()
         XCTAssertTrue(toolbar.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(reader.waitForExistence(timeout: 10))
+        let publicLink = reader.links["Public story link"]
+        XCTAssertTrue(publicLink.waitForExistence(timeout: 45))
+        XCTAssertTrue(publicLink.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        publicLink.tap()
+        XCTAssertTrue(app.staticTexts["Public Harbor Preview"].waitForExistence(timeout: 15))
+        let copy = app.buttons["Copy"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        copy.tap()
+        XCTAssertTrue(app.staticTexts["Link copied"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Public Harbor Preview"].waitForNonExistence(timeout: 5))
+
+        publicLink.tap()
+        XCTAssertTrue(app.buttons["Swipe up to preview"].waitForExistence(timeout: 10))
+        app.buttons["Swipe up to preview"].tap()
+        let chartLink = app.webViews.links["Explore the chart"].firstMatch
+        XCTAssertTrue(chartLink.waitForExistence(timeout: 15))
+        chartLink.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Charting the harbor"].firstMatch.waitForExistence(timeout: 20))
+        app.buttons["Open"].tap()
+        XCTAssertTrue(app.navigationBars["Browser"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Charting the harbor"].firstMatch.waitForExistence(timeout: 15),
+                      "Open should use the page selected inside the expanded preview")
+        app.navigationBars["Browser"].buttons["Done"].tap()
         XCTAssertTrue(reader.waitForExistence(timeout: 10))
         app.buttons["Done"].tap()
         let featureRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",

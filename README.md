@@ -26,7 +26,7 @@ Pelican keeps a reading list and a cache of downloaded pages on your device. It 
 
 1. Share a page to **Pelican Reader** from Safari, or tap **+** and paste a URL. You can queue links while offline.
 2. Open Pelican while connected. Once the download finishes, look for **Available offline** before you disconnect.
-3. Read the saved page. Tap a link to see its address and available title. Swipe up for a live preview or choose **Save**, **Open**, **Copy** or **Share**. Hold an action icon to see its name. Scroll back up to reveal the reader controls.
+3. Read the saved page. Tap a link to see its address and, while online, start loading its live preview. Swipe up to expand the preview or choose **Save**, **Open**, **Copy** or **Share**. Hold an action icon to see its name. Scroll back up to reveal the reader controls.
 
 Pelican remembers where you left off in each article and newsletter. A thin bar under the title and details shows your position. Marking an article unread keeps your place.
 
@@ -60,9 +60,9 @@ Choose the **PelicanReader** scheme, select an iPhone simulator and press **⌘R
 
 ## Sign-ins and privacy
 
-- **Publishers** — Use **Settings → Add Login** to sign in directly on a site you subscribe to. Live previews, the browser and offline downloads share that session. A question mark means Pelican can’t verify your login. Saved pages open in an isolated reader. An expired session may require a fresh login.
+- **Publishers** — Use **Settings → Add Login** to sign in directly on a site you subscribe to. Live previews, the browser and offline downloads share that session. Saved pages open in an isolated reader. An expired session may require a fresh login.
 - **Newsletters** — Optional Gmail integration uses your own iOS OAuth client. It requests read-only Gmail access and imports the last seven days from each label you choose on one connected account. Settings shows the last successful fetch for that label. Tap the circular arrows to refresh. The newsletter image setting also controls fetching favicons from sender websites. Cached icons remain available offline.
-- **Network activity** — Capturing content contacts its hosts. A remote image URL may identify its recipient. Tapping a link while online can contact redirect services and the destination for its title before you choose an action. A newsletter service may count this as a click.
+- **Network activity** — Capturing content contacts its hosts. A remote image URL may identify its recipient. Tapping a link while online immediately loads it in WebKit using saved publisher sessions, before you expand the preview or choose an action. This can load page content and scripts and contact tracking redirects, which may count as a newsletter click. The expanded preview and **Open** use the same loaded browser. Offline, tapping does not request a preview.
 - **Storage** — At 250 MB, Pelican starts clearing older archived media. The default hard limit is 1 GB. In Settings, **One-time cleanup** previews how much space you can free while keeping your library entries. Library backups include links, tags, rules, subscriptions, sender details and recovery IDs. Keep exports private, especially if a feed URL includes an access token. Backups exclude downloads and login sessions.
 
 ## What to expect

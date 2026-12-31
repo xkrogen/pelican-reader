@@ -5,14 +5,11 @@ struct LinkPreviewHeader: View {
     let url: URL
     let savedTitle: String?
     let headline: String?
-    let isOnline: Bool
     var liveTitle: String? = nil
-    let onResolve: (URL) -> Void
-    @State private var fetchedTitle: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let title = liveTitle ?? savedTitle ?? fetchedTitle ?? headline {
+            if let title = liveTitle ?? savedTitle ?? headline {
                 Text(verbatim: title).font(.headline).lineLimit(2)
                     .accessibilityIdentifier("link-preview-title")
             }
@@ -20,14 +17,6 @@ struct LinkPreviewHeader: View {
                 .font(.subheadline)
                 .lineLimit(3)
                 .accessibilityLabel(url.absoluteString)
-        }
-        .task(id: isOnline) {
-            guard isOnline, liveTitle == nil, savedTitle == nil, fetchedTitle == nil,
-                  let page = await NewsletterImageRequest.pageHeadResponse(
-                    url, allowLocalFixture: true, allowArticleRedirects: true
-                  ), !Task.isCancelled else { return }
-            fetchedTitle = Self.title(page.data)
-            onResolve(page.url)
         }
     }
 
