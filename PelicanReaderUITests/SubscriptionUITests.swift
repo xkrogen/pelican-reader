@@ -50,5 +50,23 @@ final class SubscriptionUITests: XCTestCase {
         XCTAssertTrue(row("Nature").waitForExistence(timeout: 5))
         XCTAssertTrue(old.label.contains("Nature"))
         XCTAssertTrue(recent.label.contains("Nature"))
+
+        recent.press(forDuration: 0.8)
+        app.buttons["Edit tags"].tap()
+        let search = app.textFields["tags.search"]
+        search.tap()
+        search.typeText("nat")
+        XCTAssertTrue(app.buttons["tag.coastal"].waitForNonExistence(timeout: 5))
+        let inherited = app.buttons["tag.nature"]
+        XCTAssertTrue(inherited.isSelected)
+        inherited.tap()
+        app.buttons["tags.clearSearch"].tap()
+        XCTAssertTrue(app.buttons["tag.coastal"].isSelected)
+        XCTAssertFalse(inherited.isSelected)
+        app.buttons["articleTags.save"].tap()
+        XCTAssertTrue(recent.waitForExistence(timeout: 5))
+        XCTAssertTrue(recent.label.contains("Coastal"))
+        XCTAssertFalse(recent.label.contains("Nature"))
+        XCTAssertTrue(old.label.contains("Nature"))
     }
 }

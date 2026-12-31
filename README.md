@@ -34,7 +34,7 @@ Keep newsletters and links together or split them into **Inbox** and **Saved**. 
 
 Swipe right a short distance to toggle read status or keep going to archive. Swipe left to toggle a favorite or keep going to choose a priority. Release to act, or slide back to cancel. Customize all four gestures in **Settings → Swipe actions**.
 
-Long-press any item and choose **Edit tags** to pick existing tags or create one. Filter by one or more tags to see items with any of them. You can also star items, set priorities and sort each list independently.
+Long-press any item and choose **Edit tags** to search and check existing tags or create one. Scroll the list to see more than five tags. Selected tags appear beside the reading time. Filter by one or more tags to see items with any of them. You can also star items, set priorities and sort each list independently.
 
 For recurring issues, choose **New newsletter rule** or **New feed rule**. Match a sender, feed name, title prefix or exact title and apply tags, a priority or both. Manage rules in **Settings → Rules**. You can remove a rule’s tag from a single issue.
 

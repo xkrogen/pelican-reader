@@ -522,6 +522,13 @@ private struct LibraryTabs: View {
                         PriorityIndicator(priority: priority)
                         Text(shortDate(article.displayDate))
                         if let minutes = article.readingMetadata?.minutes { Text("·"); Text("\(minutes) min") }
+                        if !tags.isEmpty {
+                            HStack(spacing: 4) {
+                                Image(systemName: "tag")
+                                Text(tags).truncationMode(.tail)
+                            }
+                            .layoutPriority(-1)
+                        }
                         Spacer(minLength: 4)
                         if !store.isCached(article.id) {
                             Text(status(of: article)).font(.caption2).lineLimit(1).truncationMode(.tail)
@@ -529,14 +536,6 @@ private struct LibraryTabs: View {
                         Image(systemName: statusSymbol(article))
                             .accessibilityLabel(status(of: article))
                     }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    if !tags.isEmpty {
-                        HStack(spacing: 5) {
-                            Image(systemName: "tag")
-                            Text(tags).lineLimit(1)
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    }
                 }
                 .overlay(alignment: .bottom) {
                     if progress > 0 {

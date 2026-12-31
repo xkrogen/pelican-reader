@@ -61,31 +61,77 @@ struct TagSelection: View {
     @Binding var selected: Set<LibraryTag>
     @State private var created: Set<LibraryTag> = []
     @State private var name = ""
+    @State private var search = ""
+    @State private var firstVisibleTag: String?
+    @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 56
 
     private var options: Set<LibraryTag> { available.union(created).union(selected) }
 
     var body: some View {
-        Section("Tags") {
-            ForEach(options.sortedByName) { tag in
-                Toggle(isOn: Binding(
-                    get: { selected.contains(tag) },
-                    set: { enabled in
-                        if enabled { selected.insert(tag) }
-                        else { selected.remove(tag) }
-                    }
-                )) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(tag.name)
-                        if automatic.contains(tag) {
-                            Text("From a rule").font(.caption).foregroundStyle(.secondary)
+        let matches = filteredOptions
+        Section(options.isEmpty ? "Tags" : "Tags · \(selected.count) of \(options.count) selected") {
+            if !options.isEmpty {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search tags", text: $search)
+                        .accessibilityIdentifier("tags.search")
+                        .autocorrectionDisabled()
+                        .frame(minHeight: 44)
+                    if !search.isEmpty {
+                        Button {
+                            search = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
                         }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Clear search")
+                        .accessibilityIdentifier("tags.clearSearch")
                     }
                 }
-                .accessibilityIdentifier("tag.\(tag.id)")
+                .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
+
+                if matches.isEmpty {
+                    Text("No matching tags")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(matches) { tag in
+                                Button {
+                                    if selected.contains(tag) { selected.remove(tag) }
+                                    else { selected.insert(tag) }
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: selected.contains(tag) ? "checkmark.square.fill" : "square")
+                                            .foregroundStyle(selected.contains(tag) ? Color.accentColor : Color.secondary)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(tag.name)
+                                            if automatic.contains(tag) {
+                                                Text("From a rule").font(.caption).foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("tag.\(tag.id)")
+                                .accessibilityAddTraits(selected.contains(tag) ? .isSelected : [])
+                            }
+                        }
+                        .scrollTargetLayout()
+                    }
+                    .scrollPosition(id: $firstVisibleTag)
+                    .frame(height: rowHeight * CGFloat(min(matches.count, 5)))
+                    .accessibilityIdentifier("tags.choices")
+                }
             }
             HStack {
                 TextField("New tag", text: $name)
                     .accessibilityIdentifier("tags.newName")
+                    .frame(minHeight: 44)
                     .submitLabel(.done)
                     .onSubmit(add)
                 Button("Add", action: add)
@@ -93,6 +139,15 @@ struct TagSelection: View {
                     .disabled(LibraryTag(name) == nil)
                     .accessibilityIdentifier("tags.add")
             }
+            .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
+        }
+    }
+
+    private var filteredOptions: [LibraryTag] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return options.sortedByName }
+        return options.sortedByName.filter {
+            $0.name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
         }
     }
 
@@ -104,6 +159,8 @@ struct TagSelection: View {
             created.insert(tag)
             selected.insert(tag)
         }
+        search = ""
+        firstVisibleTag = tag.id
         name = ""
     }
 }
