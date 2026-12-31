@@ -28,6 +28,7 @@ private struct LibraryTabs: View {
     private enum Tab { case inbox, saved, archive, settings }
     @State private var filters = LibraryFilters()
     @State private var rulePresentation: RulePresentation?
+    @State private var editingTags: LibraryArticle?
     @State private var searching = false
     @State private var searchText = ""
     @State private var searchResults: LibrarySearchResults?
@@ -61,6 +62,7 @@ private struct LibraryTabs: View {
     @AppStorage("saveNewsletterImages") private var saveNewsletterImages = true
     @State private var senderIconsPending = false
     @State private var senderIcons: Task<Void, Never>?
+    @State private var subscriptionSync = SubscriptionSync()
     @State private var newsletterRefresh: Task<Void, Never>?
     @State private var reader: OpenArticle?
     @State private var browser: BrowserRequest?
@@ -147,7 +149,18 @@ private struct LibraryTabs: View {
         .sheet(item: $rulePresentation) { request in
             NewsletterRuleEditor(store: store, article: request.article, rule: request.rule)
         }
-        .sheet(item: $reader) { article in
+        .sheet(item: $editingTags) { article in
+            LibraryTagsView(store: store, article: article)
+        }
+        .onChange(of: store.snapshotRevision) { _, _ in
+            guard let current = reader, current.snapshot.mediaRemoved == true,
+                  let item = store.articles.first(where: { $0.id == current.id }),
+                  let updated = try? store.readSnapshot(for: item.id), updated.mediaRemoved != true else { return }
+            reader = OpenArticle(id: item.id, displayTitle: item.displayTitle, snapshot: updated,
+                                 archived: item.isArchived, readingProgress: item.readingProgress ?? current.readingProgress)
+        }
+        .sheet(item: $reader) { original in
+            let article = reader ?? original
             ArticleSheet(article: article, publishers: store.publisherLogins, isOnline: hasConnection, savedTitle: { url in
                 store.articles.first { $0.newsletterID == nil && ($0.requestedURL == url || $0.sourceURL == url) && $0.title != url.host() && $0.title != url.absoluteString }?.displayTitle
             }, onReady: {
@@ -157,7 +170,9 @@ private struct LibraryTabs: View {
             }, onSaveLink: { url in
                 try saveLink(url, restoreArchived: true)
             }, onCorruptCopy: {
-                perform { try store.clearSnapshot(article.id) }
+                if reader?.snapshot.mediaRemoved == article.snapshot.mediaRemoved {
+                    perform { try store.clearSnapshot(article.id) }
+                }
             }, onFetchCopy: {
                 if let current = store.articles.first(where: { $0.id == article.id }) {
                     fetchCopy(current)
@@ -249,16 +264,22 @@ private struct LibraryTabs: View {
         let sectionEntries = query.isEmpty ? allEntries : allEntries.filter {
             !pending && searchResults?.ids.contains($0.id) == true
         }
-        let items = sectionEntries.map(\.filterItem)
+        let items = sectionEntries.map { article in
+            var item = article.filterItem
+            item.tags = store.tags(for: article)
+            return item
+        }
         let availableSources = filters.sourceCounts(items, now: now)
         let section: LibrarySection = archived ? .archive : (saved == true ? .saved : .inbox)
-        let filtered = sectionEntries.filter { filters.matches($0.filterItem, now: now) }
+        let filtered = zip(sectionEntries, items).compactMap { article, item in
+            filters.matches(item, now: now) ? article : nil
+        }
         let entries = store.sorted(filtered, by: store.sortOrder(for: section))
         return List {
             if filters.isActive {
                 HStack {
                     let summary = (filters.read == .all ? [] : [filters.read.rawValue]) + (filters.age == .all ? [] : [filters.age.rawValue]) + filters.sources.sorted()
-                    let badges = (filters.favoritesOnly ? ["Favorites"] : []) + summary
+                    let badges = (filters.favoritesOnly ? ["Favorites"] : []) + summary + filters.tags.sortedByName.map(\.name)
                     Text(badges.joined(separator: " · ")).font(.subheadline.weight(.medium)).lineLimit(2)
                     Spacer()
                     Button("Clear filters") { filters = LibraryFilters() }
@@ -271,7 +292,7 @@ private struct LibraryTabs: View {
                 ProgressView("Searching…").frame(maxWidth: .infinity).listRowSeparator(.hidden)
             } else if !query.isEmpty && entries.isEmpty {
                 ContentUnavailableView("No results", systemImage: "magnifyingglass",
-                    description: Text(filters.isActive ? "Try another search or clear the filters." : "Search titles, sources and downloaded text."))
+                    description: Text(filters.isActive ? "Try another search or clear the filters." : "Search titles, sources, tags and downloaded text."))
                     .listRowSeparator(.hidden)
             } else if entries.isEmpty {
                 ContentUnavailableView {
@@ -290,10 +311,10 @@ private struct LibraryTabs: View {
                     if filters.isActive { Text("Try changing your filters.") }
                     else if archived { Text("Archived articles appear here.") }
                     else if saved == false {
-                        if gmail.hasStoredSession || gmail.account != nil {
-                            Text("You’re all caught up. New newsletters from your Gmail label will appear here.")
+                        if store.subscriptions.contains(where: { $0.kind == .feed || gmail.hasStoredSession || gmail.account != nil }) {
+                            Text("You’re all caught up. New items from your subscriptions will appear here.")
                         } else {
-                            Text("Connect Gmail in Settings to receive newsletters here.")
+                            Text("Add a feed or Gmail label in Settings → Subscriptions.")
                         }
                     }
                     else { Text("Paste a link or share one from Safari to save it for later.") }
@@ -432,6 +453,7 @@ private struct LibraryTabs: View {
                             }
                         }
 
+                        tagFilterMenu(items, now: now)
                     } label: { Image(systemName: filters.isActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
                     .accessibilityLabel("Filter articles")
                     .actionHint("Filter articles")
@@ -453,9 +475,30 @@ private struct LibraryTabs: View {
         .accessibilityAddTraits(.isHeader)
     }
 
+    @ViewBuilder
+    private func tagFilterMenu(_ items: [LibraryFilters.Item], now: Date) -> some View {
+        let options = filters.tagCounts(items, now: now)
+        if !options.isEmpty {
+            Menu("Tags", systemImage: "tag") {
+                Button("All tags") { filters.tags.removeAll() }
+                ForEach(options) { entry in
+                    Button {
+                        if filters.tags.contains(entry.tag) { filters.tags.remove(entry.tag) }
+                        else { filters.tags.insert(entry.tag) }
+                    } label: {
+                        let label = "\(entry.tag.name) (\(entry.count))"
+                        if filters.tags.contains(entry.tag) { Label(label, systemImage: "checkmark") }
+                        else { Text(label) }
+                    }
+                }
+            }
+        }
+    }
+
     private func row(_ article: LibraryArticle) -> some View {
         let title = article.displayTitle
         let priority = store.priority(for: article)
+        let tags = store.tags(for: article).sortedByName.map(\.name).joined(separator: ", ")
         let progress = min(1, max(0, article.readingProgress ?? 0))
         return Button {
             if selecting {
@@ -486,6 +529,14 @@ private struct LibraryTabs: View {
                         Image(systemName: statusSymbol(article))
                             .accessibilityLabel(status(of: article))
                     }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    if !tags.isEmpty {
+                        HStack(spacing: 5) {
+                            Image(systemName: "tag")
+                            Text(tags).lineLimit(1)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
                 }
                 .overlay(alignment: .bottom) {
                     if progress > 0 {
@@ -504,12 +555,12 @@ private struct LibraryTabs: View {
             }.padding(.vertical, 18).padding(.horizontal, 16).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(title), \(article.displaySource), \(article.isRead ? "Read" : "Unread"), \(status(of: article)), \(priority.label) priority\(article.isFavorite ? ", Favorite" : "")")
+        .accessibilityLabel("\(title), \(article.displaySource), \(article.isRead ? "Read" : "Unread"), \(status(of: article)), \(priority.label) priority\(article.isFavorite ? ", Favorite" : "")\(tags.isEmpty ? "" : ", Tags: \(tags)")")
         .accessibilityValue(progress > 0 ? "\(Int((progress * 100).rounded()))% read" : "")
         .contextMenu { menu(article) }
         .modifier(ArticleSwipe(
             article: article, cached: store.isCached(article.id), preferences: store.swipePreferences,
-            selecting: selecting, inherited: store.matchingRule(for: article)?.priority ?? .p3,
+            selecting: selecting, inherited: store.inheritedPriority(for: article),
             perform: { action in swipe(action, on: article) },
             setPriority: { level in perform { try store.setPriority(level, for: article.id) } }
         ))
@@ -541,15 +592,15 @@ private struct LibraryTabs: View {
         Button(article.isFavorite ? "Remove favorite" : "Favorite", systemImage: article.isFavorite ? "star.slash" : "star") {
             perform { try store.toggleFavorite(article.id) }
         }
-        let rule = store.matchingRule(for: article)
-        ItemPriorityMenu(article: article, inherited: rule?.priority ?? .p3) { level in
+        Button("Edit tags", systemImage: "tag") { editingTags = article }
+        ItemPriorityMenu(article: article, inherited: store.inheritedPriority(for: article)) { level in
             perform { try store.setPriority(level, for: article.id) }
         }
-        if article.newsletterID != nil {
-            Button("New newsletter rule", systemImage: "envelope.badge") {
+        if article.newsletterID != nil || article.feedSource != nil {
+            Button(article.newsletterID != nil ? "New newsletter rule" : "New feed rule", systemImage: "line.3.horizontal.decrease") {
                 rulePresentation = RulePresentation(article: article)
             }
-            if let rule {
+            if let rule = store.matchingRule(for: article) {
                 Button("Edit matching rule", systemImage: "pencil") {
                     rulePresentation = RulePresentation(article: article, rule: rule)
                 }
@@ -649,6 +700,11 @@ private struct LibraryTabs: View {
                 ))
                 .accessibilityIdentifier("split-inbox")
                 NavigationLink {
+                    SubscriptionsView(store: store, gmail: gmail, sync: subscriptionSync, refresh: fetchSubscription)
+                } label: {
+                    Label("Subscriptions", systemImage: "tray.full")
+                }
+                NavigationLink {
                     SwipeSettingsView(store: store)
                 } label: {
                     Label("Swipe actions", systemImage: "arrow.left.and.right")
@@ -656,7 +712,7 @@ private struct LibraryTabs: View {
                 NavigationLink {
                     NewsletterRulesView(store: store)
                 } label: {
-                    Label("Newsletter priorities", systemImage: "flag")
+                    Label("Rules", systemImage: "flag")
                 }
             }
             PublisherWebsitesSection(store: store, refreshToken: browser != nil || addingPublisher) { url in
@@ -666,12 +722,6 @@ private struct LibraryTabs: View {
             } reportError: { error in
                 feedback = error.localizedDescription
             }
-            GmailSettingsSection(service: gmail, label: store.newsletterLabel, onSetLabel: { label in
-                try store.setNewsletterLabel(label)
-            }, onConnected: {
-                scheduleNewsletterRefresh()
-                await newsletterRefresh?.value
-            })
             Section("Offline storage") {
                 LabeledContent("Used", value: ByteCountFormatter.string(
                     fromByteCount: Int64(store.cacheUsageBytes), countStyle: .decimal
@@ -680,7 +730,20 @@ private struct LibraryTabs: View {
                     get: { store.cacheLimitBytes / 1_000_000 },
                     set: { mb in perform { try store.setCacheLimit(mb * 1_000_000) } }
                 ), in: 50...5000, step: 50) {
-                    Text("Limit \(store.cacheLimitBytes / 1_000_000) MB")
+                    Text("Hard limit · \(store.cacheLimitBytes / 1_000_000) MB")
+                }
+                Stepper(value: Binding(
+                    get: { store.softLimitBytes / 1_000_000 },
+                    set: { mb in perform { try store.setSoftLimit(mb * 1_000_000) } }
+                ), in: 50...max(50, store.cacheLimitBytes / 1_000_000), step: 50) {
+                    Text("Soft limit · \(store.softLimitBytes / 1_000_000) MB")
+                }
+                Text("Above the soft limit, Pelican clears media from older archived copies. At the hard limit, it frees more space, keeping text whenever possible.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                NavigationLink {
+                    CacheCleanupView(store: store, stopCopy: stopCopy)
+                } label: {
+                    Label("One-time cleanup", systemImage: "internaldrive")
                 }
                 Menu("Clear offline copies", systemImage: "trash") {
                     ForEach(CacheSelection.allCases) { option in
@@ -759,6 +822,9 @@ private struct LibraryTabs: View {
     private func open(_ article: LibraryArticle) {
         perform {
             if let snapshot = try store.readSnapshot(for: article.id) {
+                if snapshot.mediaRemoved == true && (article.newsletterID == nil || saveNewsletterImages) {
+                    fetchCopy(article)
+                }
                 reader = OpenArticle(id: article.id, displayTitle: article.displayTitle, snapshot: snapshot,
                                      archived: article.isArchived, readingProgress: article.readingProgress ?? 0)
             } else {
@@ -928,16 +994,18 @@ private struct LibraryTabs: View {
         }
     }
 
+    private func fetchSubscription(_ source: Subscription, days: Int?, scope: FeedClient.Scope) async {
+        guard hasConnection else { feedback = "Connect to the internet to fetch this subscription."; return }
+        await subscriptionSync.refresh(source, days: days, scope: scope, store: store, gmail: gmail, queue: queue,
+                                       excluding: { clearedNewsletters })
+        if source.kind == .gmail { scheduleSenderIcons() }
+    }
+
     private func refreshNewsletters() async {
-        guard hasConnection else { return }
-        await gmail.refresh(label: store.newsletterLabel, shouldImport: { sourceID in
-            hasConnection && store.shouldImportNewsletter(sourceID, excluding: clearedNewsletters)
-        }, save: { item in
-            try Task.checkCancellation()
-            if hasConnection && store.shouldImportNewsletter(item.sourceID, excluding: clearedNewsletters) {
-                try store.saveNewsletter(sourceID: item.sourceID, snapshot: item.snapshot)
-            }
-        })
+        for source in store.subscriptions {
+            guard hasConnection, !Task.isCancelled else { return }
+            await fetchSubscription(source, days: 7, scope: .recent)
+        }
         // Upgrade only cached entries belonging to the connected account. The seven-day
         // list query still governs all new imports, including after a long absence.
         guard let account = gmail.account else { return }
@@ -972,6 +1040,7 @@ private struct LibraryTabs: View {
         senderIcons = nil
         newsletterRefresh?.cancel()
         newsletterRefresh = nil
+        subscriptionSync.cancelAll()
         gmail.cancelRefresh()
         for task in newsletterTasks.values { task.cancel() }
         newsletterTasks.removeAll()

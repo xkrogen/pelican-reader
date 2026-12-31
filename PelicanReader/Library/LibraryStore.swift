@@ -13,15 +13,21 @@ struct LibraryArticle: Codable, Identifiable, Equatable {
     var isRead: Bool
     var isArchived: Bool
     let newsletterID: String?
+    var feedSource: String?
+    var feedDate: Date?
+    // Explicit cleanup should survive automatic foreground downloads.
+    var downloadOnDemand: Bool?
     var priorityOverride: ReadingPriority?
+    fileprivate var addedTags: Set<LibraryTag>?
+    fileprivate var excludedTags: Set<LibraryTag>?
 
     fileprivate var favorite: Bool?
     fileprivate var movedToSaved: Bool?
     fileprivate var newsletterCacheVersion: Int?
 
     var isFavorite: Bool { favorite ?? false }
-    var isSaved: Bool { newsletterID == nil || movedToSaved == true }
-    var displayDate: Date { newsletterID == nil ? addedAt : readingMetadata?.receivedAt ?? addedAt }
+    var isSaved: Bool { (newsletterID == nil && feedSource == nil) || movedToSaved == true }
+    var displayDate: Date { newsletterID == nil ? (feedDate ?? addedAt) : readingMetadata?.receivedAt ?? addedAt }
 
     var sourceURL: URL { resolvedURL ?? requestedURL }
 
@@ -31,6 +37,7 @@ struct LibraryArticle: Codable, Identifiable, Equatable {
     }
 
     var displaySource: String {
+        if let feedSource { return feedSource }
         if let name = readingMetadata?.sourceName, !name.isEmpty { return name }
         if newsletterID != nil { return "Newsletter" }
         guard let host = sourceURL.host() else { return "Article" }
@@ -103,10 +110,14 @@ private struct LibraryDocument: Codable {
     var importedNewsletterIDs: Set<String> = []
     var acceptedShareIDs: Set<UUID> = []
     var cacheLimitBytes = 1_000_000_000
+    var softLimitBytes: Int?
     var publisherLogins: [PublisherLogin]?
     var splitInbox: Bool?
+    var subscriptions: [Subscription]?
+    var feedReceipts: Set<Data>?
     var newsletterLabel: String?
     var priorityRules: [NewsletterRule]?
+    var tags: Set<LibraryTag>?
     var sortOrders: [String: LibrarySort]?
     var swipePreferences: SwipePreferences?
 }
@@ -115,7 +126,10 @@ private struct LibraryDocument: Codable {
 @Observable
 final class LibraryStore {
     private var document: LibraryDocument
+    static let defaultSoftLimitBytes = 250_000_000
+    private static let reopenGracePeriod: TimeInterval = 24 * 60 * 60
     private var sizes: [UUID: Int] = [:]
+    @ObservationIgnored private var softCleanupTask: Task<Void, Never>?
     private var icons: [UUID: SourceIcon.Favicon] = [:]
     private var publisherIcons: [String: SourceIcon.Favicon] = [:]
     @ObservationIgnored private var retryAfter: [String: Date] = [:]
@@ -152,6 +166,7 @@ final class LibraryStore {
 
     var cacheUsageBytes: Int { sizes.values.reduce(0, +) }
     var cacheLimitBytes: Int { document.cacheLimitBytes }
+    var softLimitBytes: Int { min(cacheLimitBytes, document.softLimitBytes ?? Self.defaultSoftLimitBytes) }
     var publisherLogins: [PublisherLogin] { document.publisherLogins ?? [] }
     var splitInbox: Bool { document.splitInbox ?? false }
     var newsletterLabel: String { document.newsletterLabel ?? "newsletters" }
@@ -164,11 +179,49 @@ final class LibraryStore {
     }
 
     func priority(for article: LibraryArticle) -> ReadingPriority {
-        article.priorityOverride ?? matchingRule(for: article)?.priority ?? .p3
+        article.priorityOverride ?? inheritedPriority(for: article)
     }
 
     func matchingRule(for article: LibraryArticle) -> NewsletterRule? {
-        priorityRules.lazy.filter { $0.matches(article) }.max { $0.specificity < $1.specificity }
+        matchingRule(for: article, settingPriority: false)
+    }
+
+    func inheritedPriority(for article: LibraryArticle) -> ReadingPriority {
+        matchingRule(for: article, settingPriority: true)?.priority ?? .p3
+    }
+
+    private func matchingRule(for article: LibraryArticle, settingPriority: Bool) -> NewsletterRule? {
+        priorityRules.lazy.filter { (!settingPriority || $0.priority != nil) && $0.matches(article) }
+            .max { $0.specificity < $1.specificity }
+    }
+
+    var availableTags: Set<LibraryTag> { document.tags ?? [] }
+
+    func automaticTags(for article: LibraryArticle) -> Set<LibraryTag> {
+        priorityRules.reduce(into: []) { tags, rule in
+            if let assigned = rule.tags, rule.matches(article) { tags.formUnion(assigned) }
+        }
+    }
+
+    func tags(for article: LibraryArticle) -> Set<LibraryTag> {
+        automaticTags(for: article)
+            .union(article.addedTags ?? [])
+            .subtracting(article.excludedTags ?? [])
+    }
+
+    func changeTags(for id: UUID, adding additions: Set<LibraryTag>, removing removals: Set<LibraryTag>) throws {
+        guard !additions.isEmpty || !removals.isEmpty else { return }
+        try edit { document in
+            guard let index = document.articles.firstIndex(where: { $0.id == id }) else { return }
+            var article = document.articles[index]
+            let automatic = automaticTags(for: article)
+            article.addedTags = (article.addedTags ?? []).subtracting(removals)
+                .union(additions.subtracting(automatic))
+            article.excludedTags = (article.excludedTags ?? []).subtracting(additions)
+                .union(removals.intersection(automatic))
+            document.articles[index] = article
+            document.tags = (document.tags ?? []).union(additions)
+        }
     }
 
     func setPriority(_ priority: ReadingPriority?, for id: UUID) throws {
@@ -178,6 +231,7 @@ final class LibraryStore {
     func saveRule(_ rule: NewsletterRule) throws {
         let pattern = rule.normalizedPattern
         guard !pattern.isEmpty else { throw LibraryError.emptyPriorityRulePattern }
+        guard rule.priority != nil || rule.tags?.isEmpty == false else { throw LibraryError.emptyRuleAction }
         var rules = priorityRules
         guard !rules.contains(where: { $0.id != rule.id && $0.kind == rule.kind && $0.normalizedPattern == pattern }) else {
             throw LibraryError.duplicatePriorityRule
@@ -189,7 +243,10 @@ final class LibraryStore {
         } else {
             rules.append(updated)
         }
-        try edit { $0.priorityRules = rules }
+        try edit {
+            $0.priorityRules = rules
+            if let tags = updated.tags { $0.tags = ($0.tags ?? []).union(tags) }
+        }
     }
 
     func deleteRule(_ id: UUID) throws {
@@ -264,6 +321,7 @@ final class LibraryStore {
         if let existing = document.articles.first(where: {
             $0.newsletterID == nil && ($0.requestedURL == url || $0.resolvedURL == url)
         }) {
+            if existing.feedSource != nil { try moveToSaved(existing.id) }
             return existing.id
         }
         let entry = LibraryArticle(url: url, title: url.host() ?? url.absoluteString)
@@ -278,10 +336,15 @@ final class LibraryStore {
                 let link = try inbox.read(file)
                 if !document.acceptedShareIDs.contains(link.id) {
                     try edit {
-                        let exists = $0.articles.contains {
+                        if let index = $0.articles.firstIndex(where: {
                             $0.newsletterID == nil && ($0.requestedURL == link.url || $0.resolvedURL == link.url)
-                        }
-                        if !exists {
+                        }) {
+                            if $0.articles[index].feedSource != nil {
+                                $0.articles[index].movedToSaved = true
+                                $0.articles[index].isArchived = false
+                                $0.articles[index].downloadOnDemand = nil
+                            }
+                        } else {
                             $0.articles.insert(
                                 LibraryArticle(url: link.url, title: link.url.host() ?? link.url.absoluteString),
                                 at: 0
@@ -333,17 +396,79 @@ final class LibraryStore {
         }
     }
 
+    var subscriptions: [Subscription] {
+        document.subscriptions ?? [.migrated(newsletterLabel)]
+    }
+
+    func saveSubscription(_ subscription: Subscription) throws {
+        guard subscription.valid else {
+            if subscription.kind == .gmail { throw LibraryError.invalidNewsletterLabel }
+            throw SubscriptionError.invalidURL
+        }
+        var list = subscriptions
+        guard !list.contains(where: { $0.id != subscription.id && $0.key == subscription.key }) else {
+            throw SubscriptionError.duplicate
+        }
+        if let index = list.firstIndex(where: { $0.id == subscription.id }) {
+            list[index] = subscription
+        } else { list.append(subscription) }
+        try edit {
+            $0.subscriptions = list
+            $0.newsletterLabel = list.first(where: { $0.kind == .gmail })?.source
+        }
+    }
+
+    func removeSubscription(_ id: UUID) throws {
+        let remaining = subscriptions.filter { $0.id != id }
+        try edit {
+            $0.subscriptions = remaining
+            $0.newsletterLabel = remaining.first(where: { $0.kind == .gmail })?.source
+        }
+    }
+
+    @discardableResult
+    func importFeed(_ result: FeedResult, from subscription: Subscription) throws -> Int {
+        var list = subscriptions
+        guard let index = list.firstIndex(where: { $0.id == subscription.id && $0.key == subscription.key }),
+              subscription.kind == .feed else { throw SubscriptionError.removed }
+        let title = result.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty { list[index].feedTitle = title }
+        list[index].lastFetched = Date()
+        var urls = Set(articles.filter { $0.newsletterID == nil }.flatMap { [$0.requestedURL, $0.sourceURL] })
+        var receipts = document.feedReceipts ?? []
+        var added: [LibraryArticle] = []
+        for entry in result.entries {
+            guard LinkInput.parse(entry.url.absoluteString) != nil,
+                  receipts.insert(subscription.receipt(for: entry)).inserted,
+                  urls.insert(entry.url).inserted else { continue }
+            var article = LibraryArticle(url: entry.url, title: entry.title.isEmpty ? entry.url.absoluteString : entry.title)
+            article.feedSource = list[index].title
+            article.feedDate = entry.date
+            added.append(article)
+        }
+        try edit {
+            $0.articles.insert(contentsOf: added, at: 0)
+            $0.subscriptions = list
+            $0.feedReceipts = receipts
+        }
+        return added.count
+    }
+
     func setNewsletterLabel(_ name: String) throws {
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty, label.utf8.count <= 255, !label.contains(where: \.isNewline) else {
             throw LibraryError.invalidNewsletterLabel
         }
-        if label != newsletterLabel { try edit { $0.newsletterLabel = label } }
+        if label != newsletterLabel {
+            var primary = subscriptions.first { $0.kind == .gmail } ?? Subscription(kind: .gmail, source: label)
+            primary.source = label
+            try saveSubscription(primary)
+        }
     }
 
     func shouldImportNewsletter(_ sourceID: String, excluding copies: Set<UUID> = []) -> Bool {
         if let item = articles.first(where: { $0.newsletterID == sourceID }) {
-            return !item.isArchived && !isCached(item.id) && !copies.contains(item.id)
+            return item.downloadOnDemand != true && !item.isArchived && !isCached(item.id) && !copies.contains(item.id)
         }
         return !document.importedNewsletterIDs.contains(sourceID)
     }
@@ -389,18 +514,52 @@ final class LibraryStore {
     }
 
     private func writeSnapshot(_ snapshot: PageSnapshot, for id: UUID) throws {
-        let data = try PropertyListEncoder().encode(snapshot)
+        var data = try PropertyListEncoder().encode(snapshot)
         let isNewsletter = articles.first { $0.id == id }?.newsletterID != nil
         let icon = isNewsletter
             ? snapshot.readingMetadata?.senderDomain.flatMap { publisherIcons[SenderFavicon.publisherHost(for: $0)] }
             : snapshot.readingMetadata?.icon.flatMap(SourceIcon.normalizedFavicon)
-        let totalSize = data.count + (icon?.data.count ?? 0)
-        guard totalSize <= cacheLimitBytes else { throw LibraryError.snapshotTooLarge }
-        if isCached(id) {
-            // A larger replacement must survive the same retention policy as trimCache.
-            // Never overwrite the old file only to immediately evict the new one.
-            let reserved = retentionOrder.prefix { $0.id != id }.reduce(0) { $0 + (sizes[$1.id] ?? 0) }
-            guard totalSize <= cacheLimitBytes - reserved else { throw LibraryError.replacementDoesNotFit }
+        let iconBytes = icon?.data.count ?? 0
+        if data.count + iconBytes > cacheLimitBytes,
+           let reduced = try CacheCleanupPlan.reducedData(snapshot, originalSize: data.count) {
+            data = reduced
+        }
+        guard data.count + iconBytes <= cacheLimitBytes else { throw LibraryError.snapshotTooLarge }
+        let previous = sizes[id]
+        var usage = cacheUsageBytes - (previous ?? 0)
+        var plannedSavings: [UUID: Int] = [:]
+        if data.count + iconBytes > cacheLimitBytes - usage {
+            for candidate in mediaRetentionOrder(including: id) {
+                guard data.count + iconBytes > cacheLimitBytes - usage else { break }
+                if candidate.id == id {
+                    if let reduced = try CacheCleanupPlan.reducedData(snapshot, originalSize: data.count) {
+                        data = reduced
+                    }
+                } else if let size = sizes[candidate.id],
+                          let reduced = CacheCleanupPlan.reducedDataFromFile(snapshotFile(for: candidate.id)) {
+                    let savings = size - reduced.count - (icons[candidate.id]?.data.count ?? 0)
+                    if previous == nil {
+                        try writeReducedSnapshot(reduced, for: candidate.id)
+                    } else {
+                        plannedSavings[candidate.id] = savings
+                    }
+                    usage -= savings
+                }
+            }
+        }
+        let totalSize = data.count + iconBytes
+        if previous != nil {
+            // Check that the replacement survives whole-copy eviction before changing other copies.
+            try ensureReplacementFits(id, totalSize: totalSize, plannedSavings: plannedSavings)
+            for (candidateID, savings) in plannedSavings {
+                guard let size = sizes[candidateID],
+                      let reduced = CacheCleanupPlan.reducedDataFromFile(snapshotFile(for: candidateID)),
+                      reduced.count + (icons[candidateID]?.data.count ?? 0) == size - savings
+                else { continue }
+                try writeReducedSnapshot(reduced, for: candidateID)
+            }
+            // A planned reduction may no longer be readable when applied.
+            try ensureReplacementFits(id, totalSize: totalSize, plannedSavings: [:])
         }
         try FileManager.default.createDirectory(at: snapshotDirectory, withIntermediateDirectories: true)
         try data.write(to: snapshotFile(for: id), options: .atomic)
@@ -414,8 +573,9 @@ final class LibraryStore {
         sizes[id] = data.count + (icons[id]?.data.count ?? 0)
         try trimCache()
         try update(id) { article in
+            article.downloadOnDemand = nil
             if article.newsletterID != nil { article.newsletterCacheVersion = 3 }
-            article.title = snapshot.title
+            if article.feedSource == nil { article.title = snapshot.title }
             if let metadata = snapshot.readingMetadata {
                 article.readingMetadata = metadata.withIcon(nil)
             } else if article.resolvedURL != snapshot.originalURL {
@@ -424,6 +584,14 @@ final class LibraryStore {
             article.resolvedURL = snapshot.originalURL
         }
         indexIconHosts()
+        scheduleSoftCleanup()
+    }
+
+    private func ensureReplacementFits(_ id: UUID, totalSize: Int, plannedSavings: [UUID: Int]) throws {
+        let reserved = retentionOrder.prefix { $0.id != id }.reduce(0) { total, article in
+            total + (sizes[article.id] ?? 0) - plannedSavings[article.id, default: 0]
+        }
+        guard totalSize <= cacheLimitBytes - reserved else { throw LibraryError.replacementDoesNotFit }
     }
 
     func setReadingProgress(_ progress: Double, for id: UUID) throws {
@@ -447,6 +615,7 @@ final class LibraryStore {
 
     func toggleArchive(_ id: UUID) throws {
         try update(id) { $0.isArchived.toggle() }
+        scheduleSoftCleanup()
     }
 
     func delete(_ id: UUID) throws {
@@ -467,6 +636,49 @@ final class LibraryStore {
         if icons.removeValue(forKey: id) != nil { indexIconHosts() }
     }
 
+    func cleanupPlan() async -> CacheCleanupPlan {
+        let entries = articles.compactMap { item -> CacheCleanupPlan.Entry? in
+            guard let size = sizes[item.id] else { return nil }
+            return .init(id: item.id, activity: item.cacheActivity, totalBytes: size, file: snapshotFile(for: item.id))
+        }
+        return await CacheCleanupPlan.scan(entries, revision: snapshotRevision)
+    }
+
+    func applyCleanup(_ targets: [CacheCleanupPlan.Target], stopCopy: (LibraryArticle) -> Void) async throws -> Int {
+        let revision = snapshotRevision
+        var cleared = Set<UUID>()
+        var freed = 0
+        for target in targets {
+            guard !Task.isCancelled, target.revision == revision else { break }
+            let expected = snapshotRevision
+            let reduced = target.mediaOnly ? await CacheCleanupPlan.reducedData(target.entry.file) : nil
+            guard expected == snapshotRevision, !Task.isCancelled else { break }
+            guard let item = articles.first(where: { $0.id == target.id }),
+                  item.cacheActivity == target.entry.activity, sizes[item.id] == target.entry.totalBytes,
+                  target.entry.file == snapshotFile(for: item.id) else { continue }
+            if target.mediaOnly {
+                guard let reduced, reduced.count + (icons[item.id]?.data.count ?? 0) + target.bytes == target.entry.totalBytes else { continue }
+                stopCopy(item)
+                try reduced.write(to: target.entry.file, options: .atomic)
+                sizes[item.id] = target.entry.totalBytes - target.bytes
+                snapshotRevision += 1
+            } else {
+                stopCopy(item)
+                try clearSnapshot(item.id)
+                cleared.insert(item.id)
+            }
+            freed += target.bytes
+        }
+        if !cleared.isEmpty {
+            try edit { document in
+                for index in document.articles.indices where cleared.contains(document.articles[index].id) {
+                    document.articles[index].downloadOnDemand = true
+                }
+            }
+        }
+        return freed
+    }
+
     func clearSnapshots(_ selection: CacheSelection) throws {
         for article in articles where selection.contains(article) {
             try clearSnapshot(article.id)
@@ -476,7 +688,15 @@ final class LibraryStore {
     func setCacheLimit(_ bytes: Int) throws {
         guard bytes > 0 else { throw LibraryError.invalidLibrary }
         try edit { $0.cacheLimitBytes = bytes }
+        try trimMediaForHardLimit()
         try trimCache()
+        scheduleSoftCleanup()
+    }
+
+    func setSoftLimit(_ bytes: Int) throws {
+        guard bytes > 0, bytes <= cacheLimitBytes else { throw LibraryError.invalidLibrary }
+        try edit { $0.softLimitBytes = bytes }
+        scheduleSoftCleanup()
     }
 
     func exportBackup(draining inbox: SharedInbox? = nil) throws -> Data {
@@ -493,6 +713,7 @@ final class LibraryStore {
         }
         sizes.removeAll()
         icons.removeAll()
+        if let receipts = document.feedReceipts { restored.feedReceipts = (restored.feedReceipts ?? []).union(receipts) }
         restored.acceptedShareIDs.formUnion(document.acceptedShareIDs)
         restored.importedNewsletterIDs.formUnion(document.importedNewsletterIDs)
         try commit(restored)
@@ -503,8 +724,10 @@ final class LibraryStore {
         snapshotRevision += 1
         try reconcileSnapshots()
         try loadIcons()
+        try trimMediaForHardLimit()
         try trimCache()
         indexIconHosts()
+        scheduleSoftCleanup()
     }
 
     private static func decode(_ data: Data) throws -> LibraryDocument {
@@ -519,9 +742,13 @@ final class LibraryStore {
                 throw LibraryError.invalidLibrary
             }
         }
-        guard value.version == 1, value.cacheLimitBytes > 0,
+        let sources = value.subscriptions ?? []
+        guard Set(sources.map(\.key)).count == sources.count, Set(sources.map(\.id)).count == sources.count,
+              sources.allSatisfy(\.valid) else { throw LibraryError.invalidLibrary }
+        guard value.version == 1, value.cacheLimitBytes > 0, (value.softLimitBytes ?? 1) > 0,
               Set(publisherIDs).count == publisherIDs.count,
               Set(rules.map(\.id)).count == rules.count,
+              rules.allSatisfy({ $0.priority != nil || $0.tags?.isEmpty == false }),
               rulesByKind.values.allSatisfy({ rules in
                   let patterns = Set(rules.map(\.normalizedPattern))
                   return !patterns.contains("") && patterns.count == rules.count
@@ -672,11 +899,62 @@ final class LibraryStore {
         }
     }
 
+    private func mediaRetentionOrder(including incoming: UUID? = nil) -> [LibraryArticle] {
+        articles.filter { $0.id == incoming || isCached($0.id) }.sorted {
+            if $0.isArchived != $1.isArchived { return $0.isArchived }
+            if $0.cacheActivity != $1.cacheActivity { return $0.cacheActivity < $1.cacheActivity }
+            return $0.id.uuidString < $1.id.uuidString
+        }
+    }
+
+    private func trimMediaForHardLimit() throws {
+        guard cacheUsageBytes > cacheLimitBytes else { return }
+        for article in mediaRetentionOrder() {
+            guard cacheUsageBytes > cacheLimitBytes else { break }
+            if let reduced = CacheCleanupPlan.reducedDataFromFile(snapshotFile(for: article.id)) {
+                try writeReducedSnapshot(reduced, for: article.id)
+            }
+        }
+    }
+
+    private func scheduleSoftCleanup() {
+        softCleanupTask?.cancel()
+        guard cacheUsageBytes > softLimitBytes else {
+            softCleanupTask = nil
+            return
+        }
+        softCleanupTask = Task { [weak self] in
+            await self?.trimArchivedMedia()
+        }
+    }
+
+    private func trimArchivedMedia() async {
+        let cutoff = Date.now.addingTimeInterval(-Self.reopenGracePeriod)
+        for candidate in mediaRetentionOrder() where candidate.isArchived {
+            let id = candidate.id
+            guard cacheUsageBytes > softLimitBytes, !Task.isCancelled else { return }
+            guard (candidate.lastOpenedAt ?? .distantPast) < cutoff else { continue }
+            let revision = snapshotRevision
+            guard let reduced = await CacheCleanupPlan.reducedData(snapshotFile(for: id)),
+                  !Task.isCancelled, revision == snapshotRevision, cacheUsageBytes > softLimitBytes,
+                  let current = articles.first(where: { $0.id == id }), current.isArchived,
+                  current.lastOpenedAt == candidate.lastOpenedAt
+            else { continue }
+            try? writeReducedSnapshot(reduced, for: id)
+        }
+    }
+
+    private func writeReducedSnapshot(_ data: Data, for id: UUID) throws {
+        try data.write(to: snapshotFile(for: id), options: .atomic)
+        sizes[id] = data.count + (icons[id]?.data.count ?? 0)
+        snapshotRevision += 1
+    }
+
     private var retentionOrder: [LibraryArticle] {
         articles.filter { isCached($0.id) }.sorted {
             let first = retentionPriority($0), second = retentionPriority($1)
             if first != second { return first > second }
-            return ($0.lastOpenedAt ?? $0.addedAt) > ($1.lastOpenedAt ?? $1.addedAt)
+            return $0.cacheActivity > $1.cacheActivity
         }
     }
 
@@ -706,6 +984,7 @@ enum LibraryError: LocalizedError {
     case invalidNewsletterLabel
     case emptyPriorityRulePattern
     case duplicatePriorityRule
+    case emptyRuleAction
 
     var errorDescription: String? {
         switch self {
@@ -715,8 +994,9 @@ enum LibraryError: LocalizedError {
         case .restoreRequiresEmptyLibrary: "A backup can be restored only into an empty library."
         case .offlineCopyExists: "This article already has an offline copy. Clear it to save a new one."
         case .invalidNewsletterLabel: "Enter a Gmail label name."
-        case .emptyPriorityRulePattern: "Enter a value for this newsletter rule."
-        case .duplicatePriorityRule: "A newsletter priority rule already uses this match. Edit that rule to change its priority."
+        case .emptyPriorityRulePattern: "Enter a value for this rule."
+        case .duplicatePriorityRule: "A rule already uses this match. Edit that rule to change its actions."
+        case .emptyRuleAction: "Choose a priority or at least one tag."
         }
     }
 }

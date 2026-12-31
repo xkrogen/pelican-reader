@@ -19,9 +19,9 @@ Signing can expire. Export your library before experimenting with reinstalls. Th
    PELICAN_GMAIL_CLIENT_ID_STEM = 123-example
    ```
 
-3. Rebuild the app. In **Settings → Gmail newsletters**, save the exact label name, choose **Connect Gmail** and grant read access. A dedicated label with one recent newsletter makes a useful first test.
+3. Rebuild the app. In **Settings → Subscriptions → newsletters**, save the exact label name, choose **Connect Gmail** and grant read access. A dedicated label with one recent newsletter makes a useful first test.
 4. Open the imported message, refresh to check for duplicates, then disconnect and reopen the downloaded copy.
 
 For two iOS bundle IDs, use a separate client per ID in the same Google project. Google's [audience settings](https://support.google.com/cloud/answer/15549945) distinguish Personal (creator only), External Testing (seven-day Gmail grants) and External Production (no test-user allowlist). A [limited-audience app](https://support.google.com/cloud/answer/13464323) can show an unverified app warning. Production status is separate from OAuth verification. Use your own project for forks. See [second phone enrollment](renewal.md#optional-second-phone).
 
-The Google permission covers reading the mailbox. Pelican uses the selected label and a rolling seven-day window for new imports. Changing the label or aging out of the window leaves existing entries in the library. Fetching an older entry again needs the original account and message. Keep OAuth configuration, credentials, backups and email exports out of Git.
+The Google permission covers reading the mailbox. Pelican checks each subscribed label on the connected account for messages from the last seven days. Use **Add subscription** to add another label or a direct RSS, Atom or JSON Feed URL. Choose **Fetch history** on a subscription to import a custom number of days or all available history once. Changing the label or aging out of the window leaves existing entries in the library. Fetching an older entry again needs the original account and message. Keep OAuth configuration, credentials, backups and email exports out of Git.

@@ -9,6 +9,7 @@ struct GmailNewsletterClient {
         case labelNotFound
         case repeatedPageToken
         case invalidMessageID
+        case invalidHistoryDays
 
         var errorDescription: String? {
             switch self {
@@ -26,6 +27,8 @@ struct GmailNewsletterClient {
                 "Gmail could not complete the request (HTTP \(status)). Try again."
             case .labelNotFound:
                 "Gmail could not find that label. Check the exact label name in Settings."
+            case .invalidHistoryDays:
+                "Choose a history period greater than zero."
             }
         }
     }
@@ -75,16 +78,17 @@ struct GmailNewsletterClient {
         accountID: String,
         labelName: String,
         now: Date = Date(),
+        historyDays: Int? = 7,
         checkActive: @MainActor () throws -> Void = {},
         shouldImport: (String) -> Bool,
         save: (ImportedNewsletter) throws -> Void
     ) async throws -> SyncResult {
+        guard historyDays.map({ $0 > 0 }) ?? true else { throw Failure.invalidHistoryDays }
         let labels: Labels = try await get(Self.root.appendingPathComponent("labels"), token: accessToken)
         guard let label = labels.labels?.first(where: { $0.name == labelName }), !label.id.isEmpty else {
             throw Failure.labelNotFound
         }
 
-        let cutoff = Int(now.timeIntervalSince1970 - 7 * 24 * 60 * 60)
         var pageToken: String?
         var seenTokens = Set<String>()
         var seenIDs = Set<String>()
@@ -92,10 +96,14 @@ struct GmailNewsletterClient {
         repeat {
             try checkActive()
             var components = URLComponents(url: Self.root.appendingPathComponent("messages"), resolvingAgainstBaseURL: false)!
-            components.queryItems = [
-                URLQueryItem(name: "labelIds", value: label.id),
-                URLQueryItem(name: "q", value: "after:\(cutoff)")
-            ]
+            components.queryItems = [URLQueryItem(name: "labelIds", value: label.id)]
+            if let historyDays {
+                let cutoff = now.timeIntervalSince1970 - Double(historyDays) * 86_400
+                // Dates before the Unix epoch encompass Gmail's full available history.
+                if cutoff > 0 {
+                    components.queryItems?.append(URLQueryItem(name: "q", value: "after:\(Int(cutoff))"))
+                }
+            }
             if let pageToken { components.queryItems?.append(URLQueryItem(name: "pageToken", value: pageToken)) }
             // Gmail treats plus as a space in query parameters.
             components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")

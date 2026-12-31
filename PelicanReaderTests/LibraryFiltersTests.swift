@@ -2,6 +2,28 @@ import XCTest
 @testable import PelicanReader
 
 final class LibraryFiltersTests: XCTestCase {
+    func testTagCountsHonorOtherFacetsAndKeepSelectedTagsVisible() throws {
+        let now = Date()
+        let notes = try XCTUnwrap(LibraryTag("Notes"))
+        let science = try XCTUnwrap(LibraryTag("Science"))
+        let other = try XCTUnwrap(LibraryTag("Other"))
+        let items: [LibraryFilters.Item] = [
+            .init(source: "A", isRead: false, date: now, tags: [notes, science]),
+            .init(source: "A", isRead: false, date: now, tags: [notes]),
+            .init(source: "B", isRead: false, date: now, tags: [science]),
+            .init(source: "A", isRead: true, date: now, tags: [other])
+        ]
+        var filters = LibraryFilters()
+        filters.read = .unread
+        filters.sources = ["A"]
+        filters.tags = [science, other]
+        let counts = filters.tagCounts(items, now: now)
+        XCTAssertEqual(counts.map(\.tag), [notes, science, other])
+        XCTAssertEqual(counts.map(\.count), [2, 1, 0])
+        XCTAssertEqual(items.filter { filters.matches($0, now: now) }.count, 1)
+        XCTAssertEqual(filters.sourceCounts(items, now: now).map(\.count), [1, 1])
+    }
+
     func testFacetCountsRespectOtherSelectionsAndRetainSelectedSources() {
         let now = Date(timeIntervalSince1970: 2_000_000_000)
         let items: [LibraryFilters.Item] = [

@@ -80,6 +80,12 @@ final class LibrarySearchTests: XCTestCase {
         XCTAssertEqual(uncached, [pendingID])
         let mixedArticles = await search.matches("uncached-link parade", in: store.articles, directory: directory)
         XCTAssertTrue(mixedArticles.isEmpty)
+        let tag = try XCTUnwrap(LibraryTag("Référence"))
+        let tagged = await search.matches("pending.example.test reference", in: store.articles,
+                                          directory: directory, tags: [pendingID: [tag]])
+        XCTAssertEqual(tagged, [pendingID])
+        let afterRemovingTag = await search.matches("reference", in: store.articles, directory: directory)
+        XCTAssertTrue(afterRemovingTag.isEmpty)
     }
 
     func testCachedBodyFollowsSnapshotReplacementAndRemoval() async throws {

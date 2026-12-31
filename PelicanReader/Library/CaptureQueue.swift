@@ -61,7 +61,7 @@ final class CaptureQueue {
     }
 
     func enqueueInbox(in store: LibraryStore) {
-        let inbox = store.articles.filter { !$0.isArchived }
+        let inbox = store.articles.filter { !$0.isArchived && $0.downloadOnDemand != true }
         for article in inbox.filter({ !$0.isRead }) + inbox.filter(\.isRead) {
             enqueue(article, in: store)
         }

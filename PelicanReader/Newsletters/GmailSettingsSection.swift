@@ -25,11 +25,15 @@ struct GmailSettingsSection: View {
         _draftLabel = State(initialValue: label)
     }
 
+    init(accountOnly service: GmailNewsletterService) {
+        self.init(service: service, label: "", onSetLabel: { _ in }, onConnected: {})
+    }
+
     var body: some View {
         Section {
             if service.isConfigured {
                 connectionControls
-                if service.hasStoredSession {
+                if service.hasStoredSession && !label.isEmpty {
                     HStack {
                         VStack(alignment: .leading) {
                             Text("Last fetched")
@@ -65,42 +69,45 @@ struct GmailSettingsSection: View {
                 ProgressView("Updating Gmail connection")
             } else if service.isRefreshing {
                 ProgressView("Checking Gmail")
-            } else if let status = settingsError ?? service.statusMessage {
+            } else if let status = settingsError ?? (service.hasStoredSession ? nil : service.statusMessage) {
                 Text(status)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Gmail label to scan")
-                    .font(.subheadline.weight(.semibold))
-                TextField("Enter a Gmail label", text: $draftLabel)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.done)
-                    .onSubmit(saveLabel)
-                    .accessibilityLabel("Gmail label to scan")
-                    .accessibilityIdentifier("gmail-label")
-                Text("Pelican imports messages from the last seven days with this label.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 4)
+            if !label.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Gmail label to scan")
+                        .font(.subheadline.weight(.semibold))
+                    TextField("Enter a Gmail label", text: $draftLabel)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .onSubmit(saveLabel)
+                        .accessibilityLabel("Gmail label to scan")
+                        .accessibilityIdentifier("gmail-label")
+                        .disabled(service.isRefreshing || service.isAuthorizing)
+                    Text("Pelican imports messages from the last seven days with this label.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
 
-            if cleanedLabel != label {
-                Button("Save label", action: saveLabel)
-                    .disabled(cleanedLabel.isEmpty)
-                    .accessibilityIdentifier("gmail-save-label")
+                if cleanedLabel != label {
+                    Button("Save label", action: saveLabel)
+                        .disabled(cleanedLabel.isEmpty || service.isRefreshing || service.isAuthorizing)
+                        .accessibilityIdentifier("gmail-save-label")
+                }
             }
 
             if service.isConfigured {
                 Toggle("Save newsletter images offline", isOn: $saveImages)
             }
         } header: {
-            Text("Gmail newsletters")
+            Text("Gmail")
         } footer: {
             if service.isConfigured {
-                Text("To switch labels, enter the exact name from Gmail and tap Save label. Previously imported newsletters stay in your library. Saving images also fetches site icons from sender domains. Image requests contact external hosts and can signal an email open. Known tracking pixels are blocked. Turning this off keeps existing pictures.")
+                Text("The Gmail connection and image setting apply to all labels. Saving images also fetches site icons from sender domains. Image requests contact external hosts and can signal an email open. Known tracking pixels are blocked. Turning this off keeps existing pictures.")
             }
         }
         .onChange(of: label) { _, value in draftLabel = value }
@@ -112,8 +119,9 @@ struct GmailSettingsSection: View {
         }
         .confirmationDialog("Disconnect Gmail?", isPresented: $confirmsDisconnect, titleVisibility: .visible) {
             Button("Disconnect Gmail", role: .destructive) { Task { await service.disconnect() } }
+                .accessibilityIdentifier("confirm-gmail-disconnect")
         } message: {
-            Text("Saved newsletters stay in your library.")
+            Text("This disconnects all Gmail labels. Saved newsletters stay in your library.")
         }
     }
 
@@ -152,11 +160,10 @@ struct GmailSettingsSection: View {
     }
 
     private func saveLabel() {
-        guard !cleanedLabel.isEmpty, cleanedLabel != label else { return }
+        guard !service.isRefreshing, !service.isAuthorizing, !cleanedLabel.isEmpty, cleanedLabel != label else { return }
         do {
             try onSetLabel(cleanedLabel)
             settingsError = nil
-            service.cancelRefresh()
             if service.hasStoredSession { Task { await onConnected() } }
         } catch {
             settingsError = error.localizedDescription

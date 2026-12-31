@@ -84,12 +84,21 @@ final class GmailNewsletterService {
         refreshID = nil
     }
 
+    enum RefreshOutcome: Equatable {
+        case success(GmailNewsletterClient.SyncResult)
+        case failure
+        case cancelled
+        case unavailable
+    }
+
+    @discardableResult
     func refresh(
         label: String,
+        historyDays: Int? = 7,
         shouldImport: (String) -> Bool,
         save: (ImportedNewsletter) throws -> Void
-    ) async {
-        guard isConfigured, !isAuthorizing, refreshID == nil else { return }
+    ) async -> RefreshOutcome {
+        guard isConfigured, !isAuthorizing, refreshID == nil else { return .unavailable }
         let id = UUID()
         refreshID = id
         defer { if refreshID == id { refreshID = nil } }
@@ -101,12 +110,14 @@ final class GmailNewsletterService {
         }
 
         do {
-            guard let credentials = try await refreshedCredentials() else { return }
+            let credentials = try await refreshedCredentials()
             try checkActive()
+            guard let credentials else { return .unavailable }
             let result = try await client.sync(
                 accessToken: credentials.accessToken,
                 accountID: credentials.account.id,
                 labelName: label,
+                historyDays: historyDays,
                 checkActive: checkActive,
                 shouldImport: shouldImport,
                 save: save
@@ -119,8 +130,13 @@ final class GmailNewsletterService {
                 defaults.set(Date(), forKey: fetchKey(accountID: credentials.account.id, label: label))
                 statusMessage = result.imported == 0 ? "Gmail is up to date." : saved
             }
+            return .success(result)
         } catch {
+            if refreshID != id || Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                return .cancelled
+            }
             if refreshID == id { record(error) }
+            return .failure
         }
     }
 

@@ -354,6 +354,7 @@ struct ArticleSheet: View {
                                       bottom: controlClearance + geometry.safeAreaInsets.bottom, right: 0)
             ZStack {
                 reader(insets: insets)
+                    .id(article.snapshot.mediaRemoved)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea(.container, edges: .bottom)
             }

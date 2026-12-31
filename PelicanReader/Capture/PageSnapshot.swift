@@ -12,6 +12,7 @@ struct PageSnapshot: Codable, Equatable, Sendable {
     let format: Format
     let readingMetadata: PageReadingMetadata?
     let interactive: OfflinePageBundle?
+    var mediaRemoved: Bool?
 
     init(data: Data, originalURL: URL, title: String, format: Format,
          interactive: OfflinePageBundle? = nil, readingMetadata: PageReadingMetadata? = nil) {

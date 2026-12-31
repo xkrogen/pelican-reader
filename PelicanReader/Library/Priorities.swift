@@ -20,13 +20,16 @@ struct NewsletterRule: Codable, Equatable, Identifiable {
     var id: UUID
     var kind: Kind
     var pattern: String
-    var priority: ReadingPriority
+    var priority: ReadingPriority?
+    var tags: Set<LibraryTag>?
 
-    init(id: UUID = UUID(), kind: Kind, pattern: String, priority: ReadingPriority) {
+    init(id: UUID = UUID(), kind: Kind, pattern: String, priority: ReadingPriority?,
+         tags: Set<LibraryTag> = []) {
         self.id = id
         self.kind = kind
         self.pattern = pattern
         self.priority = priority
+        self.tags = tags.isEmpty ? nil : tags
     }
 
     var normalizedPattern: String { Self.normalize(pattern) }
@@ -41,14 +44,15 @@ struct NewsletterRule: Codable, Equatable, Identifiable {
     }
 
     func matches(_ article: LibraryArticle) -> Bool {
-        guard article.newsletterID != nil else { return false }
+        guard article.newsletterID != nil || article.feedSource != nil else { return false }
         let pattern = normalizedPattern
         guard !pattern.isEmpty else { return false }
         switch kind {
         case .sender:
-            return article.readingMetadata?.sourceName.map(Self.normalize) == pattern
+            return article.ruleSender.map(Self.normalize) == pattern
         case .address:
-            return article.readingMetadata?.senderAddress.map(Self.normalize) == pattern
+            return article.newsletterID != nil &&
+                article.readingMetadata?.senderAddress.map(Self.normalize) == pattern
         case .prefix:
             return Self.normalize(article.title).hasPrefix(pattern)
         case .exact:
@@ -67,4 +71,8 @@ struct NewsletterRule: Codable, Equatable, Identifiable {
         value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             .folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
     }
+}
+
+extension LibraryArticle {
+    var ruleSender: String? { feedSource ?? readingMetadata?.sourceName }
 }

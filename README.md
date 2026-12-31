@@ -34,7 +34,15 @@ Keep newsletters and links together or split them into **Inbox** and **Saved**. 
 
 Swipe right a short distance to toggle read status or keep going to archive. Swipe left to toggle a favorite or keep going to choose a priority. Release to act, or slide back to cancel. Customize all four gestures in **Settings → Swipe actions**.
 
-Long-press an item to star it or set its priority. For a recurring newsletter, choose **New newsletter rule** to match a sender, title prefix or exact title. Review and edit rules in **Settings → Newsletter priorities**. Each list remembers how you sort it by recency, priority, title or source.
+Long-press any item and choose **Edit tags** to pick existing tags or create one. Filter by one or more tags to see items with any of them. You can also star items, set priorities and sort each list independently.
+
+For recurring issues, choose **New newsletter rule** or **New feed rule**. Match a sender, feed name, title prefix or exact title and apply tags, a priority or both. Manage rules in **Settings → Rules**. You can remove a rule’s tag from a single issue.
+
+## Follow a publication
+
+Open **Settings → Subscriptions → Add subscription** and paste an RSS, Atom or JSON Feed URL, or enter a Gmail label. Web feeds need no Google setup. Pelican downloads the articles linked by the feed for offline reading.
+
+Regular refreshes look back seven days. Open a subscription and choose **Fetch history** to enter a number of days or import all available history once. Feed publishers may only list their latest issues. Removing a subscription keeps the items you’ve already imported.
 
 ## Run it locally
 
@@ -53,9 +61,9 @@ Choose the **PelicanReader** scheme, select an iPhone simulator and press **⌘R
 ## Sign-ins and privacy
 
 - **Publishers** — Use **Settings → Add Login** to sign in directly on a site you subscribe to. Live previews, the browser and offline downloads share that session. A question mark means Pelican can’t verify your login. Saved pages open in an isolated reader. An expired session may require a fresh login.
-- **Newsletters** — Optional Gmail integration uses your own iOS OAuth client. It requests read-only Gmail access and imports the last seven days from a label you choose. Settings shows the last successful fetch for that label. Tap the circular arrows to refresh. The newsletter image setting also controls fetching favicons from sender websites. Cached icons remain available offline.
+- **Newsletters** — Optional Gmail integration uses your own iOS OAuth client. It requests read-only Gmail access and imports the last seven days from each label you choose on one connected account. Settings shows the last successful fetch for that label. Tap the circular arrows to refresh. The newsletter image setting also controls fetching favicons from sender websites. Cached icons remain available offline.
 - **Network activity** — Capturing content contacts its hosts. A remote image URL may identify its recipient. Tapping a link while online can contact redirect services and the destination for its title before you choose an action. A newsletter service may count this as a click.
-- **Storage** — The default cache limit is 1 GB. Export a library backup from Settings to keep links, titles, read state, favorites, priority rules, sender details and newsletter identifiers. Backups exclude downloaded content and login sessions. Keep exports private.
+- **Storage** — At 250 MB, Pelican starts clearing older archived media. The default hard limit is 1 GB. In Settings, **One-time cleanup** previews how much space you can free while keeping your library entries. Library backups include links, tags, rules, subscriptions, sender details and recovery IDs. Keep exports private, especially if a feed URL includes an access token. Backups exclude downloads and login sessions.
 
 ## What to expect
 

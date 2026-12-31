@@ -172,7 +172,7 @@ struct ArticleSwipe: ViewModifier {
                 }
             }
             .confirmationDialog("Change priority", isPresented: $changingPriority, titleVisibility: .visible) {
-                Button(article.newsletterID == nil ? "Use default (P3)" : "Automatic (P\(inherited.rawValue))") { setPriority(nil) }
+                Button(article.newsletterID == nil && article.feedSource == nil ? "Use default (P3)" : "Automatic (P\(inherited.rawValue))") { setPriority(nil) }
                 ForEach(ReadingPriority.allCases, id: \.self) { level in
                     Button(level.label) { setPriority(level) }
                 }

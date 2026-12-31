@@ -149,6 +149,60 @@ final class LibraryPrioritiesTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testRuleTagsCombineAndManualChangesSurviveReopening() throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore(at: root)
+        let senderTag = try XCTUnwrap(LibraryTag("Local News"))
+        let exactTag = try XCTUnwrap(LibraryTag("Morning"))
+        let manualTag = try XCTUnwrap(LibraryTag("Read Later"))
+        XCTAssertEqual(LibraryTag("  LOCAL  NEWS "), senderTag)
+        let title = "Morning Notes"
+        let initial = try saveNewsletter("first", title: title, to: store)
+        let sender = NewsletterRule(kind: .sender, pattern: "Example News", priority: .p2, tags: [senderTag])
+        let exact = NewsletterRule(kind: .exact, pattern: title, priority: nil, tags: [exactTag])
+        try store.saveRule(sender)
+        try store.saveRule(exact)
+        XCTAssertEqual(store.tags(for: initial), [senderTag, exactTag])
+        XCTAssertEqual(store.priority(for: initial), .p2)
+
+        try store.changeTags(for: initial.id, adding: [manualTag], removing: [senderTag])
+        let later = try saveNewsletter("later", title: title, to: store)
+        XCTAssertEqual(store.tags(for: later), [senderTag, exactTag])
+        let reopened = try makeStore(at: root)
+        let first = try XCTUnwrap(reopened.articles.first { $0.id == initial.id })
+        XCTAssertEqual(reopened.tags(for: first), [exactTag, manualTag])
+        XCTAssertEqual(reopened.availableTags, [senderTag, exactTag, manualTag])
+        try reopened.deleteRule(exact.id)
+        XCTAssertEqual(reopened.tags(for: first), [manualTag])
+        try reopened.changeTags(for: first.id, adding: [senderTag], removing: [manualTag])
+        let changed = try XCTUnwrap(reopened.articles.first { $0.id == initial.id })
+        XCTAssertEqual(reopened.tags(for: changed), [senderTag])
+        XCTAssertThrowsError(try reopened.saveRule(.init(kind: .prefix, pattern: "Morning", priority: nil)))
+    }
+
+    @MainActor
+    func testFeedRulesMatchFeedNameAndTitleButNotAddress() throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore(at: root)
+        let subscription = Subscription(kind: .feed, source: "https://example.test/feed")
+        try store.saveSubscription(subscription)
+        let senderTag = try XCTUnwrap(LibraryTag("Feed"))
+        let titleTag = try XCTUnwrap(LibraryTag("Field Notes"))
+        try store.saveRule(.init(kind: .sender, pattern: "Example Updates", priority: .p2, tags: [senderTag]))
+        try store.saveRule(.init(kind: .prefix, pattern: "Field Notes:", priority: nil, tags: [titleTag]))
+        try store.saveRule(.init(kind: .address, pattern: "updates@example.test", priority: .p1))
+        let url = try XCTUnwrap(URL(string: "https://example.test/entry"))
+        let entry = FeedEntry(id: "first", url: url, title: "Field Notes: Spring", date: nil)
+        try store.importFeed(.init(title: "Example Updates", entries: [entry]), from: subscription)
+        let article = try XCTUnwrap(store.articles.first)
+        XCTAssertNil(article.newsletterID)
+        XCTAssertEqual(store.tags(for: article), [senderTag, titleTag])
+        XCTAssertEqual(store.priority(for: article), .p2)
+    }
+
     private func makeRoot() -> URL {
         FileManager.default.temporaryDirectory.appending(path: "LibraryPriorities-\(UUID())")
     }

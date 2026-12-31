@@ -9,7 +9,8 @@ actor LibrarySearch {
     private var cache: [UUID: CachedText] = [:]
     private var cachedBytes = 0
 
-    func matches(_ query: String, in entries: [LibraryArticle], directory: URL) async -> Set<UUID> {
+    func matches(_ query: String, in entries: [LibraryArticle], directory: URL,
+                 tags: [UUID: Set<LibraryTag>] = [:]) async -> Set<UUID> {
         guard !Task.isCancelled else { return [] }
         let terms = Self.fold(query).split(whereSeparator: \.isWhitespace).map(String.init)
         guard !terms.isEmpty else { return Set(entries.map(\.id)) }
@@ -26,14 +27,16 @@ actor LibrarySearch {
         var results = Set<UUID>()
         for entry in entries {
             guard !Task.isCancelled else { return [] }
-            if autoreleasepool(invoking: { matches(terms, entry: entry, directory: directory) }) {
+            if autoreleasepool(invoking: {
+                matches(terms, entry: entry, directory: directory, tags: tags[entry.id] ?? [])
+            }) {
                 results.insert(entry.id)
             }
         }
         return Task.isCancelled ? [] : results
     }
 
-    private func matches(_ terms: [String], entry: LibraryArticle, directory: URL) -> Bool {
+    private func matches(_ terms: [String], entry: LibraryArticle, directory: URL, tags: Set<LibraryTag>) -> Bool {
         // Newsletter snapshots use an internal placeholder as their URL.
         let urls = entry.newsletterID == nil
             ? [entry.requestedURL, entry.resolvedURL].compactMap { $0?.absoluteString }
@@ -44,7 +47,7 @@ actor LibrarySearch {
             entry.readingMetadata?.senderAddress,
             entry.readingMetadata?.senderDomain
         ].compactMap { $0 }
-        let metadata = Self.fold((labels + urls + urls.compactMap(\.removingPercentEncoding)).joined(separator: " "))
+        let metadata = Self.fold((labels + tags.map(\.name) + urls + urls.compactMap(\.removingPercentEncoding)).joined(separator: " "))
         let remaining = terms.filter { metadata.range(of: $0, options: .literal) == nil }
 
         let cached = cache[entry.id]

@@ -1,12 +1,31 @@
 import XCTest
 
 final class GmailImportUITests: XCTestCase {
+    func testCanDisconnectAfterRemovingLastLabel() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-enable-test-fixtures", "-gmail-test-account", "-gmail-test-connected", "-library-test-id", UUID().uuidString]
+        app.launch()
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["Subscriptions"].tap()
+        app.buttons["subscription-newsletters"].tap()
+        let remove = app.buttons["Remove subscription"]
+        for _ in 0..<3 where !remove.isHittable { app.swipeUp() }
+        remove.tap()
+        app.buttons.matching(identifier: "confirm-remove-subscription").firstMatch.tap()
+        XCTAssertTrue(app.buttons["Add subscription"].waitForExistence(timeout: 5))
+        app.buttons["gmail-disconnect"].tap()
+        app.buttons.matching(identifier: "confirm-gmail-disconnect").firstMatch.tap()
+        XCTAssertTrue(app.buttons["gmail-disconnect"].waitForNonExistence(timeout: 5))
+    }
+
     func testConnectAndImportLabelThenReadAfterRelaunch() {
         let app = XCUIApplication()
         app.launchArguments = ["-enable-test-fixtures", "-gmail-test-account", "-library-test-id", UUID().uuidString]
         app.launch()
         app.tabBars.buttons["Settings"].tap()
 
+        app.buttons["Subscriptions"].tap()
+        app.buttons["subscription-newsletters"].tap()
         let label = app.textFields["gmail-label"]
         XCTAssertTrue(label.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Gmail label to scan"].exists)

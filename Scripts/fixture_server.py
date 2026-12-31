@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+from email.utils import formatdate
+import time
 import json
 import threading
 from collections import Counter
@@ -176,6 +178,14 @@ class FixtureHandler(BaseHTTPRequestHandler):
 
         if path == "/health":
             self.send_body(200, '{"status":"ok"}', "application/json; charset=utf-8")
+        elif path == "/bulletin.xml":
+            now = time.time()
+            feed = f"""<rss version="2.0"><channel><title>Harbor Dispatch</title>
+            <item><title>Field Notes: Tidal pools</title><link>/article?pool</link><guid>pool</guid>
+            <pubDate>{formatdate(now - 86400, usegmt=True)}</pubDate></item>
+            <item><title>Field Notes: Seabirds</title><link>/article?birds</link><guid>birds</guid>
+            <pubDate>{formatdate(now - 20 * 86400, usegmt=True)}</pubDate></item></channel></rss>"""
+            self.send_body(200, feed, "application/rss+xml")
         elif path == "/hits":
             with self.server.hits_lock:
                 counts = dict(sorted(self.server.hits.items()))

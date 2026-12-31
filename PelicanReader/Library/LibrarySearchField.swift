@@ -21,9 +21,11 @@ struct LibrarySearchField: View {
         let query: String
         let ids: [UUID]
         let revision: Int
+        let tags: [UUID: Set<LibraryTag>]
     }
 
     var body: some View {
+        let tags = Dictionary(uniqueKeysWithValues: articles.map { ($0.id, store.tags(for: $0)) })
         HStack(spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -49,11 +51,11 @@ struct LibrarySearchField: View {
         .background(.background)
         .onAppear { focused = true }
         .onChange(of: selecting) { _, active in if active { focused = false } }
-        .task(id: Request(query: text, ids: articles.map(\.id), revision: store.snapshotRevision)) {
+        .task(id: Request(query: text, ids: articles.map(\.id), revision: store.snapshotRevision, tags: tags)) {
             let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !query.isEmpty else { results = nil; return }
             do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
-            let ids = await search.matches(query, in: articles, directory: store.snapshotDirectory)
+            let ids = await search.matches(query, in: articles, directory: store.snapshotDirectory, tags: tags)
             guard !Task.isCancelled else { return }
             results = LibrarySearchResults(query: query, ids: ids)
         }

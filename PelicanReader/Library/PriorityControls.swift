@@ -65,7 +65,7 @@ struct ItemPriorityMenu: View {
             Picker("Item priority", selection: Binding(
                 get: { article.priorityOverride }, set: onChange
             )) {
-                Text(article.newsletterID == nil ? "Use default (P3)" : "Automatic (P\(inherited.rawValue))")
+                Text(article.newsletterID == nil && article.feedSource == nil ? "Use default (P3)" : "Automatic (P\(inherited.rawValue))")
                     .tag(nil as ReadingPriority?)
                 ForEach(ReadingPriority.allCases, id: \.self) { level in
                     Label(level.label, systemImage: level.symbol).tag(Optional(level))
