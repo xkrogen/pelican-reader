@@ -63,7 +63,7 @@ struct TagSelection: View {
     @State private var name = ""
     @State private var search = ""
     @State private var firstVisibleTag: String?
-    @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 56
+    @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 44
 
     private var options: Set<LibraryTag> { available.union(created).union(selected) }
 
@@ -113,7 +113,7 @@ struct TagSelection: View {
                                         }
                                         Spacer(minLength: 0)
                                     }
-                                    .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
+                                    .frame(maxWidth: .infinity, minHeight: max(44, rowHeight), alignment: .leading)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
@@ -124,7 +124,8 @@ struct TagSelection: View {
                         .scrollTargetLayout()
                     }
                     .scrollPosition(id: $firstVisibleTag)
-                    .frame(height: rowHeight * CGFloat(min(matches.count, 5)))
+                    .frame(height: max(44, rowHeight) * CGFloat(min(matches.count, 5)))
+                    .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
                     .accessibilityIdentifier("tags.choices")
                 }
             }
@@ -162,5 +163,75 @@ struct TagSelection: View {
         search = ""
         firstVisibleTag = tag.id
         name = ""
+    }
+}
+
+
+struct LibraryTagManager: View {
+    let store: LibraryStore
+    let onDelete: (LibraryTag) -> Void
+    @State private var name = ""
+    @State private var deleting: LibraryTag?
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Form {
+            Section("New tag") {
+                HStack {
+                    TextField("New tag", text: $name)
+                        .accessibilityIdentifier("manager.newTag")
+                        .submitLabel(.done)
+                        .onSubmit(add)
+                    Button("Add", action: add)
+                        .disabled(LibraryTag(name) == nil)
+                        .accessibilityIdentifier("manager.addTag")
+                }
+            }
+            Section("Tags") {
+                if store.availableTags.isEmpty {
+                    Text("No tags yet").foregroundStyle(.secondary)
+                }
+                ForEach(store.availableTags.sortedByName) { tag in
+                    HStack {
+                        Text(tag.name)
+                        Spacer()
+                        Button(role: .destructive) { deleting = tag } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Delete \(tag.name)")
+                        .accessibilityIdentifier("manager.delete.\(tag.id)")
+                    }
+                }
+            }
+        }
+        .navigationTitle("Tags")
+        .alert("Delete tag?", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), presenting: deleting) { tag in
+            Button("Delete", role: .destructive) {
+                do {
+                    try store.deleteTag(tag)
+                    onDelete(tag)
+                } catch { errorMessage = error.localizedDescription }
+                deleting = nil
+            }
+            Button("Cancel", role: .cancel) { deleting = nil }
+        } message: { tag in
+            Text("Delete \(tag.name)? Articles will remain. This tag will be removed from rules, and rules with no remaining actions will be deleted.")
+        }
+        .alert("Couldn’t Update Tags", isPresented: Binding(
+            get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { errorMessage = nil }
+        } message: { Text(errorMessage ?? "") }
+    }
+
+    private func add() {
+        guard let tag = LibraryTag(name) else { return }
+        do {
+            try store.addTag(tag)
+            name = ""
+        } catch { errorMessage = error.localizedDescription }
     }
 }

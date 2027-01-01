@@ -183,6 +183,46 @@ final class LibraryPrioritiesTests: XCTestCase {
     }
 
     @MainActor
+    func testGlobalTagManagementPersistsAndRemovesAllReferences() throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore(at: root)
+        let tag = try XCTUnwrap(LibraryTag("  Local   News "))
+        let duplicate = try XCTUnwrap(LibraryTag("LOCAL NEWS"))
+        let other = try XCTUnwrap(LibraryTag("Other"))
+        try store.addTag(tag)
+        try store.addTag(duplicate)
+        XCTAssertEqual(store.availableTags.count, 1)
+        XCTAssertEqual(store.availableTags.first?.name, "Local News")
+        let first = try saveNewsletter("first", title: "First", to: store)
+        let second = try saveNewsletter("second", title: "Second", to: store)
+        try store.changeTags(for: first.id, adding: [tag, other], removing: [])
+        let priorityRule = NewsletterRule(kind: .sender, pattern: "Example News", priority: .p2, tags: [tag, other])
+        let tagRule = NewsletterRule(kind: .exact, pattern: "Second", priority: nil, tags: [tag])
+        try store.saveRule(priorityRule)
+        try store.saveRule(tagRule)
+        try store.changeTags(for: second.id, adding: [], removing: [tag])
+        try store.deleteTag(duplicate)
+
+        let reopened = try makeStore(at: root)
+        XCTAssertEqual(reopened.articles.count, 2)
+        XCTAssertEqual(reopened.availableTags, [other])
+        XCTAssertEqual(reopened.priorityRules.count, 1)
+        XCTAssertEqual(reopened.priorityRules.first?.id, priorityRule.id)
+        XCTAssertEqual(reopened.priorityRules.first?.priority, .p2)
+        XCTAssertEqual(reopened.priorityRules.first?.tags, [other])
+        XCTAssertEqual(reopened.tags(for: try XCTUnwrap(reopened.articles.first { $0.id == first.id })), [other])
+
+        // Reintroducing the same tag must not revive old manual assignments or exclusions.
+        try reopened.addTag(duplicate)
+        let restoredFirst = try XCTUnwrap(reopened.articles.first { $0.id == first.id })
+        XCTAssertEqual(reopened.tags(for: restoredFirst), [other])
+        try reopened.saveRule(.init(kind: .exact, pattern: "Second", priority: nil, tags: [duplicate]))
+        let restoredSecond = try XCTUnwrap(reopened.articles.first { $0.id == second.id })
+        XCTAssertEqual(reopened.tags(for: restoredSecond), [other, duplicate])
+    }
+
+    @MainActor
     func testFeedRulesMatchFeedNameAndTitleButNotAddress() throws {
         let root = makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

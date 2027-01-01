@@ -709,6 +709,11 @@ private struct LibraryTabs: View {
                     Label("Swipe actions", systemImage: "arrow.left.and.right")
                 }
                 NavigationLink {
+                    LibraryTagManager(store: store) { tag in filters.tags.remove(tag) }
+                } label: {
+                    Label("Tags", systemImage: "tag")
+                }
+                NavigationLink {
                     NewsletterRulesView(store: store)
                 } label: {
                     Label("Rules", systemImage: "flag")

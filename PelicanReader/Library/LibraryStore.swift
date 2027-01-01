@@ -197,6 +197,27 @@ final class LibraryStore {
 
     var availableTags: Set<LibraryTag> { document.tags ?? [] }
 
+    func addTag(_ tag: LibraryTag) throws {
+        guard !availableTags.contains(tag) else { return }
+        try edit { $0.tags = ($0.tags ?? []).union([tag]) }
+    }
+
+    func deleteTag(_ tag: LibraryTag) throws {
+        try edit { document in
+            document.tags?.remove(tag)
+            for index in document.articles.indices {
+                document.articles[index].addedTags?.remove(tag)
+                document.articles[index].excludedTags?.remove(tag)
+            }
+            document.priorityRules = document.priorityRules?.compactMap { rule in
+                var updated = rule
+                updated.tags?.remove(tag)
+                if updated.tags?.isEmpty == true { updated.tags = nil }
+                return updated.priority == nil && updated.tags == nil ? nil : updated
+            }
+        }
+    }
+
     func automaticTags(for article: LibraryArticle) -> Set<LibraryTag> {
         priorityRules.reduce(into: []) { tags, rule in
             if let assigned = rule.tags, rule.matches(article) { tags.formUnion(assigned) }

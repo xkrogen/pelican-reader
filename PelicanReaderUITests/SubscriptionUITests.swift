@@ -1,6 +1,29 @@
 import XCTest
 
 final class SubscriptionUITests: XCTestCase {
+    func testManageTags() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-library-test-id", UUID().uuidString]
+        app.launch()
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["Tags"].tap()
+        XCTAssertTrue(app.staticTexts["No tags yet"].waitForExistence(timeout: 5))
+        let name = app.textFields["manager.newTag"]
+        name.tap()
+        name.typeText("Coastal\n")
+        let delete = app.buttons["manager.delete.coastal"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        XCTAssertTrue(app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Articles will remain")).firstMatch.exists)
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertTrue(delete.exists)
+        delete.tap()
+        app.alerts.buttons["Delete"].tap()
+        XCTAssertTrue(delete.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["No tags yet"].exists)
+    }
+
     func testFeedHistoryAndTags() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
