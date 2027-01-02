@@ -1,5 +1,9 @@
 # Pelican Reader
 
+## Keep the first-launch tutorial current
+
+Every new feature and every change to existing controls or flows must update the first-launch tutorial alongside the app. Check that the tutorial covers the changed behavior and that its Settings replay still works. Include this coverage in automated tests and the interactive review below.
+
 ## Interactive review for every feature change
 
 Before calling a feature change complete, run the relevant automated tests and do a separate, interactive walkthrough of the updated app. Follow the simulator setup in [CONTRIBUTING.md](CONTRIBUTING.md). Use an isolated library with realistic fictional content. Keep personal accounts, private screenshots and device data out of the repository.

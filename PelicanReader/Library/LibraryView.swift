@@ -5,11 +5,13 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @State private var store: LibraryStore?
     @State private var loadError: String?
+    @State private var showTutorial = false
+    private let tutorialHistory = TutorialHistory.forLaunch()
 
     var body: some View {
         Group {
             if let store {
-                LibraryTabs(store: store)
+                LibraryTabs(store: store, showTutorial: $showTutorial)
             } else if let loadError {
                 ContentUnavailableView("Library unavailable", systemImage: "exclamationmark.triangle",
                                        description: Text(loadError))
@@ -18,8 +20,20 @@ struct LibraryView: View {
             }
         }
         .task {
-            do { store = try LibraryStore.openDefault() }
+            guard store == nil && loadError == nil else { return }
+            do {
+                let existingLibrary = TutorialHistory.existingDefaultLibrary()
+                store = try LibraryStore.openDefault()
+                showTutorial = tutorialHistory?.shouldPresent(existingLibrary: existingLibrary) ?? false
+            }
             catch { loadError = error.localizedDescription }
+        }
+        .fullScreenCover(isPresented: $showTutorial) {
+            ReaderTutorial {
+                tutorialHistory?.complete()
+                showTutorial = false
+            }
+            .interactiveDismissDisabled()
         }
     }
 }
@@ -38,6 +52,7 @@ private struct LibraryTabs: View {
     @State private var confirmingBulkDelete = false
 
     let store: LibraryStore
+    @Binding var showTutorial: Bool
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab = Tab.inbox
@@ -781,6 +796,10 @@ private struct LibraryTabs: View {
                 testFixtures
             }
             #endif
+            Section("Help") {
+                Button("Replay tutorial", systemImage: "sparkles") { showTutorial = true }
+                    .accessibilityIdentifier("replay-tutorial")
+            }
             VersionSection()
         }
         .navigationTitle("Settings")

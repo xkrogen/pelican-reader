@@ -22,6 +22,8 @@
 
 Pelican keeps a reading list and a cache of downloaded pages on your device. It preserves the publisher’s layout, including images and, on supported pages, interactive graphics and video. There’s no Pelican account or hosted backend.
 
+New readers see a guided tour on first launch. To revisit it, open **Settings → Help → Replay tutorial**.
+
 ## From a link to an offline copy
 
 1. Share a page to **Pelican Reader** from Safari, or tap **+** and paste a URL. You can queue links while offline.
